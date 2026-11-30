@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/is-adjekofori/gokit/ekit"
+	"slices"
 	"sync"
 	"time"
 )
@@ -122,13 +123,7 @@ func (c *mockCache) WasSet(key string) bool {
 func (c *mockCache) WasDeleted(key string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-
-	for _, dk := range c.delCalls {
-		if dk == key {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(c.delCalls, key)
 }
 
 // Adds a simulated error that returns on cache.Get to

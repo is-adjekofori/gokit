@@ -29,8 +29,8 @@ type TestUserJoined struct {
 
 func setupTestDB(t *testing.T) (*sqlx.DB, func()) {
 	t.Helper()
-	oldDriver := rkit.DriverName
-	rkit.DriverName = "sqlite3"
+	oldDriver := rkit.DefaultDriverName
+	rkit.DefaultDriverName = "sqlite3"
 
 	db, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
@@ -70,7 +70,7 @@ func setupTestDB(t *testing.T) (*sqlx.DB, func()) {
 	}
 
 	cleanup := func() {
-		rkit.DriverName = oldDriver
+		rkit.DefaultDriverName = oldDriver
 		dbx.Close()
 	}
 

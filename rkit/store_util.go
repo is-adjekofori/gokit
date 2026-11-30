@@ -5,9 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
+
 	"github.com/is-adjekofori/gokit/ckit"
 	"github.com/is-adjekofori/gokit/ekit"
-	"strings"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -30,9 +31,9 @@ type ColumnName string
 // TableFields is an ordered list of SQL columns to select or insert.
 type TableFields []ColumnName
 
-// DriverName controls how [sqlx.Rebind] rewrites "?" placeholders for the
+// DefaultDriverName controls how [sqlx.Rebind] rewrites "?" placeholders for the
 // target SQL dialect (defaults to "pgx").
-var DriverName = "pgx"
+var DefaultDriverName = "pgx"
 
 // Join describes a LEFT JOIN clause against Table on Columns[0] = Columns[1].
 type Join struct {
@@ -118,7 +119,7 @@ func GetFromStore(ctx context.Context, dbx DBTXx, cache ckit.Cacher, obj any, op
 	filter := opt.Filter.GenerateSQL()
 	joinClause := buildJoinClause(opt)
 	query := fmt.Sprintf(`SELECT %s FROM %s%s%s`, joinFields(opt.Fields, ", "), opt.Table, joinClause, filter.Sql)
-	query = sqlx.Rebind(sqlx.BindType(DriverName), query)
+	query = sqlx.Rebind(sqlx.BindType(DefaultDriverName), query)
 
 	if err := dbx.GetContext(ctx, obj, query, filter.Args...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -141,7 +142,7 @@ func ListFromStore(ctx context.Context, dbx DBTXx, obj any, opt *QueryOption) er
 	filter := opt.Filter.GenerateSQL()
 	joinClause := buildJoinClause(opt)
 	query := fmt.Sprintf(`SELECT %s FROM %s%s%s`, joinFields(opt.Fields, ", "), opt.Table, joinClause, filter.Sql)
-	query = sqlx.Rebind(sqlx.BindType(DriverName), query)
+	query = sqlx.Rebind(sqlx.BindType(DefaultDriverName), query)
 
 	if err := dbx.SelectContext(ctx, obj, query, filter.Args...); err != nil {
 		return ekit.ErrorD("ListFromStore", ekit.ErrInternal, err)
@@ -160,7 +161,7 @@ func RemoveFromStore(ctx context.Context, dbx DBTXx, cache ckit.Cacher, opt *Que
 	}
 	filter := opt.Filter.GenerateSQL()
 	query := fmt.Sprintf(`DELETE FROM %s %s`, opt.Table, filter.Sql)
-	query = sqlx.Rebind(sqlx.BindType(DriverName), query)
+	query = sqlx.Rebind(sqlx.BindType(DefaultDriverName), query)
 
 	res, err := dbx.ExecContext(ctx, query, filter.Args...)
 	if err != nil {
@@ -197,7 +198,7 @@ func InsertIntoStore(ctx context.Context, dbx DBTXx, id, obj any, opt *InsertOpt
 		opt = new(InsertOption)
 	}
 	query := fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s) RETURNING %s`, opt.Table, joinFields(opt.Fields, ", "), namedPlaceHolder(opt.Fields), opt.IdCol)
-	query = sqlx.Rebind(sqlx.BindType(DriverName), query)
+	query = sqlx.Rebind(sqlx.BindType(DefaultDriverName), query)
 	rows, err := dbx.NamedQueryContext(ctx, query, obj)
 	if err != nil {
 		return ekit.ErrorD("InsertIntoStore", ekit.ErrInternal, err)
@@ -248,7 +249,7 @@ func UpdateStoreRecord(ctx context.Context, dbx DBTXx, cache ckit.Cacher, opt *U
 // ExecQuery rebinds and executes a write SQL query with args, invalidates
 // cacheKeys when cache is non-nil, and returns the number of rows affected.
 func ExecQuery(ctx context.Context, dbx DBTXx, cache ckit.Cacher, cacheKeys []string, query string, args ...any) (int64, error) {
-	query = sqlx.Rebind(sqlx.BindType(DriverName), query)
+	query = sqlx.Rebind(sqlx.BindType(DefaultDriverName), query)
 
 	res, err := dbx.ExecContext(ctx, query, args...)
 	if err != nil {
