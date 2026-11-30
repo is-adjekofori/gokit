@@ -102,12 +102,20 @@ func main() {
 
 Full API reference documentation is generated from GoDoc comments and will be available on [pkg.go.dev/github.com/is-adjekofori/gokit](https://pkg.go.dev/github.com/is-adjekofori/gokit) once `v0.1.0` is published.
 
+## What's Next
+
+The next major feature planned for an upcoming release is a kit that **generates SQL migrations from domain/model changes**—aiming to bridge the gap between Go domain structs (such as models built with `fkit`) and database schema evolution without heavy ORM lock-in.
+
+This idea is still early and the design is intentionally open. If you have thoughts on how you'd want this to work (struct tags vs. AST parsing, schema diffing, dialect support, or up/down migration workflows), I'd love to hear them!
+
 ## Feedback & Contributing
 
-`gokit` is actively looking for early feedback! If you try it out in a project:
+`gokit` is actively looking for early feedback and collaborators! If you try it out in a project:
 
-- Found a bug or rough edge? [Open an issue](https://github.com/is-adjekofori/gokit/issues).
-- Have an idea for an API improvement or a new kit? Start a discussion or open an issue describing your use case.
+- **Found a bug or rough edge?** [Open an issue](https://github.com/is-adjekofori/gokit/issues) with a short repro or description of what felt clunky.
+- **Have a feature suggestion?** Open an issue or [Discussion](https://github.com/is-adjekofori/gokit/discussions) to propose a new kit, helper, or improvement you'd find useful in your backend projects.
+- **Have ideas for the SQL migration kit or API design?** Share your use case and design thoughts in Issues or Discussions—especially while the migration kit is still in the drawing-board phase.
+- **Want to contribute code or docs?** Fork the repo, make your changes on a branch, ensure `go vet ./...` and `go test -race ./...` pass, and open a pull request.
 
 ## License
 
