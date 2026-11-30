@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-30
+
 ### Added
 - `ckit`: Cache interface (`Cacher`) with Redis (`NewRedisCache`) and in-memory mock (`NewMockCache`) implementations.
 - `ekit`: Structured domain errors (`DomainError`, `ErrorD`, `Is`, `MergeErrors`) separating internal log context from user-facing details.
@@ -19,3 +21,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `vkit`: Input validator collecting `fkit` field validation errors into structured `ekit` errors.
 
 [Unreleased]: https://github.com/is-adjekofori/gokit/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/is-adjekofori/gokit/releases/tag/v0.1.0
