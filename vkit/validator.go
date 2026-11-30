@@ -53,5 +53,8 @@ func (v *validator) Err() error {
 			details = append(details, err.Details()...)
 		}
 	}
-	return ekit.ErrorD("invalid input data", ekit.ErrBadData, nil, details...)
+	if len(details) > 0 {
+		return ekit.ErrorD("invalid input data", ekit.ErrBadData, nil, details...)
+	}
+	return nil
 }

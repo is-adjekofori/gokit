@@ -9,7 +9,7 @@ import (
 	"github.com/is-adjekofori/gokit/lkit"
 )
 
-var DefualtMaxReadSize = 1 << 20 // 1mb
+var DefaultMaxReadSize = 1 << 20 // 1mb
 
 type HttpReadWriter struct {
 	log lkit.Logger
@@ -102,7 +102,7 @@ func (rw *HttpReadWriter) RateLimitExceededResponse(w http.ResponseWriter, r *ht
 }
 
 func (rw *HttpReadWriter) ReadJSON(w http.ResponseWriter, r *http.Request, data any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, int64(DefualtMaxReadSize))
+	r.Body = http.MaxBytesReader(w, r.Body, int64(DefaultMaxReadSize))
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	return decoder.Decode(data)
