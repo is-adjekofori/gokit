@@ -53,7 +53,8 @@ func (f *Filter) WhereIn(field ColumnName, values ...any) *Filter {
 	if len(values) == 0 {
 		return f
 	}
-	return f.Where(field, opIn, values)
+	f.conditions = append(f.conditions, condition{field: field, op: opIn, values: values})
+	return f
 }
 
 // WhereNotIn appends a "field NOT IN (...)" condition if values is non-empty
@@ -62,7 +63,8 @@ func (f *Filter) WhereNotIn(field ColumnName, values ...any) *Filter {
 	if len(values) == 0 {
 		return f
 	}
-	return f.Where(field, opNotIn, values)
+	f.conditions = append(f.conditions, condition{field: field, op: opNotIn, values: values})
+	return f
 }
 
 // WhereEqual appends a "field = value" condition if value is non-nil and
