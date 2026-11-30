@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- `ckit`: Cache interface (`Cacher`) with Redis (`NewRedisCache`) and in-memory mock (`NewMockCache`) implementations.
+- `ekit`: Structured domain errors (`DomainError`, `ErrorD`, `Is`, `MergeErrors`) separating internal log context from user-facing details.
+- `fkit`: Three-state typed fields (`unset` / `null` / `set`) for strings, numbers, booleans, enums, passwords, datetimes, and entity references.
+- `hkit`: HTTP JSON read/write helpers (`HttpReadWriter`) and automatic `ekit.DomainError` to HTTP status mapping.
+- `lkit`: Thin `log/slog` wrapper (`Logger` interface) with context-aware fields (`WithFields`).
+- `mkit`: Email delivery (`Mailer` interface) with SMTP (`NewSMTPMailer`), development log (`NewLogMailer`), and template support.
+- `rkit`: `sqlx` repository CRUD utilities, composable SQL `Filter` builder, joins, and optional `ckit` cache integration.
+- `skit`: Typed environment variable getters (`GetStr`, `GetInt`, `GetBool`, `GetDuration`, `GetList`) with fallback defaults.
+- `vkit`: Input validator collecting `fkit` field validation errors into structured `ekit` errors.
+
+[Unreleased]: https://github.com/is-adjekofori/gokit/compare/v0.1.0...HEAD

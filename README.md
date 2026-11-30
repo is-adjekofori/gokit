@@ -1,6 +1,7 @@
 # gokit
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/is-adjekofori/gokit.svg)](https://pkg.go.dev/github.com/is-adjekofori/gokit)
+[![CI](https://github.com/is-adjekofori/gokit/actions/workflows/ci.yml/badge.svg)](https://github.com/is-adjekofori/gokit/actions/workflows/ci.yml)
 [![Go Version](https://img.shields.io/github/go-mod/go-version/is-adjekofori/gokit)](go.mod)
 [![License](https://img.shields.io/github/license/is-adjekofori/gokit)](LICENSE)
 
