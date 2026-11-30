@@ -26,7 +26,7 @@ type condition struct {
 	values []any
 }
 
-// Filter holds query constraints
+// Filter builds parameterized SQL WHERE, ORDER BY, LIMIT, and OFFSET clauses.
 type Filter struct {
 	conditions []condition
 	limit      int // 0 = no limit
@@ -34,16 +34,21 @@ type Filter struct {
 	orderBy    string // e.g. "created_at DESC"
 }
 
-// NewFilter returns an empty filter with sane defaults
+// NewFilter returns an empty [Filter] with default settings (no conditions,
+// ordering, limit, or offset).
 func NewFilter() Filter {
 	return Filter{}
 }
 
+// Where appends a condition comparing field to value using op and returns f
+// for chaining.
 func (f *Filter) Where(field ColumnName, op operator, value any) *Filter {
 	f.conditions = append(f.conditions, condition{field: field, op: op, value: value})
 	return f
 }
 
+// WhereIn appends a "field IN (...)" condition if values is non-empty and
+// returns f for chaining.
 func (f *Filter) WhereIn(field ColumnName, values ...any) *Filter {
 	if len(values) == 0 {
 		return f
@@ -51,6 +56,8 @@ func (f *Filter) WhereIn(field ColumnName, values ...any) *Filter {
 	return f.Where(field, opIn, values)
 }
 
+// WhereNotIn appends a "field NOT IN (...)" condition if values is non-empty
+// and returns f for chaining.
 func (f *Filter) WhereNotIn(field ColumnName, values ...any) *Filter {
 	if len(values) == 0 {
 		return f
@@ -58,6 +65,8 @@ func (f *Filter) WhereNotIn(field ColumnName, values ...any) *Filter {
 	return f.Where(field, opNotIn, values)
 }
 
+// WhereEqual appends a "field = value" condition if value is non-nil and
+// returns f for chaining.
 func (f *Filter) WhereEqual(field ColumnName, value any) *Filter {
 	if value == nil {
 		return f
@@ -65,16 +74,22 @@ func (f *Filter) WhereEqual(field ColumnName, value any) *Filter {
 	return f.Where(field, opEq, value)
 }
 
+// WithLimit sets the maximum number of rows returned by the query and returns
+// f for chaining. A value of 0 means no limit.
 func (f *Filter) WithLimit(n int) *Filter {
 	f.limit = n
 	return f
 }
 
+// WithOffset sets the number of rows to skip before returning results and
+// returns f for chaining.
 func (f *Filter) WithOffset(n int) *Filter {
 	f.offset = n
 	return f
 }
 
+// WithOrderBy sets the SQL ORDER BY expression (for example, "created_at DESC")
+// and returns f for chaining.
 func (f *Filter) WithOrderBy(clause string) *Filter {
 	f.orderBy = clause
 	return f
@@ -85,6 +100,8 @@ type builtQuery struct {
 	Args []any
 }
 
+// GenerateSQL renders the filter's conditions, ordering, limit, and offset into
+// a SQL fragment with "?" placeholders and its corresponding argument slice.
 func (f *Filter) GenerateSQL() builtQuery {
 	q := builtQuery{}
 

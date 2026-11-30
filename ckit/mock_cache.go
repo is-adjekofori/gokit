@@ -20,6 +20,8 @@ type mockCache struct {
 	failDelErr error
 }
 
+// NewMockCache returns an in-memory, concurrency-safe [Cacher] for unit tests.
+// It records get/set/delete calls and supports injecting simulated errors.
 func NewMockCache() *mockCache {
 	return &mockCache{
 		store: make(map[string][]byte),

@@ -1,9 +1,10 @@
-// This utility is a thin wrapper over log/slog that implements [Logger].
+// Package lkit provides a structured logging interface ([Logger]) backed by
+// [log/slog].
 //
-// Callers depend on the Logger interface, so the backend can change later
-// without touching call sites. Fields stored on a context with WithFields
-// (a request ID, for example) are added to every log line written with that
-// context.
+// Callers depend on the [Logger] interface so the underlying backend can change
+// without touching call sites. Fields attached to a context with [WithFields]
+// (such as a request ID) are automatically included in every log entry written
+// with that context.
 package lkit
 
 import (

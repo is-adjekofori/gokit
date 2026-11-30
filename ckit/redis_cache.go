@@ -1,10 +1,3 @@
-// This utility is a thin wrapper over go-redis that implements [Cacher].
-//
-// Callers depend on the lkit.Logger interface, so the backend can change later
-// without touching call sites. Fields stored on a context with WithFields
-// (a request ID, for example) are added to every log line written with that
-// context.
-
 package ckit
 
 import (
@@ -19,11 +12,12 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// RedisConfig holds connection and default expiration settings for [NewRedisCache].
 type RedisConfig struct {
-	Addr     string
-	Password string
-	DB       int
-	TTL      int
+	Addr     string // Redis server address, e.g. "localhost:6379".
+	Password string // Optional authentication password.
+	DB       int    // Redis database number.
+	TTL      int    // Default entry time-to-live in minutes.
 }
 
 type redisCache struct {
@@ -31,6 +25,10 @@ type redisCache struct {
 	ttl    time.Duration
 }
 
+// NewRedisCache connects to Redis using cfg, verifies connectivity with a ping,
+// and returns a [Cacher] backed by go-redis. Values are JSON-encoded, and
+// writes add up to 1 minute of random jitter to the TTL to reduce thundering
+// herd expirations.
 func NewRedisCache(cfg *RedisConfig) (Cacher, error) {
 	if cfg == nil {
 		return nil, errors.New("cache: nil redis config")

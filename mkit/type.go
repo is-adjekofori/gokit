@@ -1,3 +1,15 @@
+// Package mkit provides an email delivery abstraction ([Mailer]) with an SMTP
+// implementation ([NewSMTPMailer]) and a development logger implementation
+// ([NewLogMailer]).
+//
+// Both mailers support Go templates loaded from an [io/fs.FS] at startup.
+// A template named "welcome" is discovered from files in the FS root:
+//
+//	welcome.subject.tmpl  // required (rendered with text/template)
+//	welcome.txt.tmpl      // optional plain-text body (text/template)
+//	welcome.html.tmpl     // optional HTML body (html/template)
+//
+// At least one of the .txt.tmpl or .html.tmpl body templates must exist.
 package mkit
 
 import (

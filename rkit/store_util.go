@@ -12,6 +12,8 @@ import (
 	"github.com/jmoiron/sqlx"
 )
 
+// DBTXx is the minimal [sqlx] database/transaction interface accepted by rkit
+// store helpers. Both [*sqlx.DB] and transaction wrappers satisfy it.
 type DBTXx interface {
 	GetContext(ctx context.Context, dest any, query string, args ...any) error
 	SelectContext(ctx context.Context, dest any, query string, args ...any) error
@@ -19,17 +21,27 @@ type DBTXx interface {
 	NamedQueryContext(ctx context.Context, query string, arg interface{}) (*sqlx.Rows, error)
 }
 
+// TableName identifies a SQL table name.
 type TableName string
+
+// ColumnName identifies a SQL column name (optionally table-qualified).
 type ColumnName string
+
+// TableFields is an ordered list of SQL columns to select or insert.
 type TableFields []ColumnName
 
+// DriverName controls how [sqlx.Rebind] rewrites "?" placeholders for the
+// target SQL dialect (defaults to "pgx").
 var DriverName = "pgx"
 
+// Join describes a LEFT JOIN clause against Table on Columns[0] = Columns[1].
 type Join struct {
 	Table   TableName
 	Columns [2]ColumnName
 }
 
+// QueryOption configures SELECT and DELETE operations in [GetFromStore],
+// [ListFromStore], and [RemoveFromStore].
 type QueryOption struct {
 	Table     TableName
 	Fields    []ColumnName
@@ -82,6 +94,10 @@ func buildJoinClause(opt *QueryOption) string {
 	return " " + strings.Join(clauses, " ")
 }
 
+// GetFromStore fetches a single record into obj. When cache is non-nil and
+// opt.CacheKeys is non-empty, it checks opt.CacheKeys[0] first and caches the
+// loaded record on a cache miss. Returns an [ekit.ErrNotFound] domain error if
+// no matching row exists.
 func GetFromStore(ctx context.Context, dbx DBTXx, cache ckit.Cacher, obj any, opt *QueryOption) error {
 	if opt == nil {
 		opt = new(QueryOption)
@@ -113,6 +129,8 @@ func GetFromStore(ctx context.Context, dbx DBTXx, cache ckit.Cacher, obj any, op
 	return nil
 }
 
+// ListFromStore selects zero or more records matching opt into the slice
+// pointer obj.
 func ListFromStore(ctx context.Context, dbx DBTXx, obj any, opt *QueryOption) error {
 	if opt == nil {
 		opt = new(QueryOption)
@@ -131,6 +149,8 @@ func ListFromStore(ctx context.Context, dbx DBTXx, obj any, opt *QueryOption) er
 	return nil
 }
 
+// RemoveFromStore deletes rows matching opt.Filter, invalidates any keys in
+// opt.CacheKeys when cache is non-nil, and returns the number of rows deleted.
 func RemoveFromStore(ctx context.Context, dbx DBTXx, cache ckit.Cacher, opt *QueryOption) (int64, error) {
 	if opt == nil {
 		opt = new(QueryOption)
@@ -161,14 +181,17 @@ func RemoveFromStore(ctx context.Context, dbx DBTXx, cache ckit.Cacher, opt *Que
 
 }
 
+// InsertOption configures table, inserted columns, and the RETURNING ID column
+// for [InsertIntoStore].
 type InsertOption struct {
 	Table  TableName
 	IdCol  ColumnName
 	Fields []ColumnName
 }
 
-// Insert doesn't check for conflict, if record to be inserted doesn't exist, insert
-// returns a server error. The caller sholud check if duplicate record exist before attempting an insert
+// InsertIntoStore inserts obj into opt.Table using named parameters from
+// opt.Fields and scans the RETURNING opt.IdCol value into id. It does not check
+// for uniqueness conflicts; callers should handle duplicate checks as needed.
 func InsertIntoStore(ctx context.Context, dbx DBTXx, id, obj any, opt *InsertOption) error {
 	if opt == nil {
 		opt = new(InsertOption)
@@ -193,7 +216,11 @@ func InsertIntoStore(ctx context.Context, dbx DBTXx, id, obj any, opt *InsertOpt
 	return nil
 }
 
+// UpdateField maps column names to their new values in [UpdateOption].
 type UpdateField map[ColumnName]any
+
+// UpdateOption configures the target table, updated columns, WHERE filter, and
+// cache keys to invalidate for [UpdateStoreRecord].
 type UpdateOption struct {
 	Table     TableName
 	Fields    UpdateField
@@ -201,8 +228,10 @@ type UpdateOption struct {
 	CacheKeys []string
 }
 
-// Update doesn't check for missing record, if record to be updated doesn't exist, update
-// returns a server error. The caller sholud check if record exist before attempting an update
+// UpdateStoreRecord updates rows matching opt.Filter with the column values in
+// opt.Fields, invalidates opt.CacheKeys when cache is non-nil, and returns the
+// number of rows affected. Callers should verify row existence if a missing
+// record should be treated as [ekit.ErrNotFound].
 func UpdateStoreRecord(ctx context.Context, dbx DBTXx, cache ckit.Cacher, opt *UpdateOption) (int64, error) {
 	if opt == nil {
 		opt = new(UpdateOption)
@@ -216,6 +245,8 @@ func UpdateStoreRecord(ctx context.Context, dbx DBTXx, cache ckit.Cacher, opt *U
 	return ExecQuery(ctx, dbx, cache, opt.CacheKeys, query, append(setArgs, filter.Args...)...)
 }
 
+// ExecQuery rebinds and executes a write SQL query with args, invalidates
+// cacheKeys when cache is non-nil, and returns the number of rows affected.
 func ExecQuery(ctx context.Context, dbx DBTXx, cache ckit.Cacher, cacheKeys []string, query string, args ...any) (int64, error) {
 	query = sqlx.Rebind(sqlx.BindType(DriverName), query)
 

@@ -13,15 +13,16 @@ import (
 	gomail "github.com/wneessen/go-mail"
 )
 
-// Config holds SMTP connection and sender configurations.
+// SMTPConfig holds SMTP connection, TLS, and default sender settings for
+// [NewSMTPMailer].
 type SMTPConfig struct {
-	Host     string
-	Port     int
-	TLSMode  string
-	Username string
-	Password string
-	FromName string
-	FromAddr string
+	Host     string // SMTP server hostname (required).
+	Port     int    // SMTP server port, e.g. 587 or 465 (required).
+	TLSMode  string // TLS mode: "starttls" (default when empty), "ssl", or "none".
+	Username string // Optional SMTP authentication username.
+	Password string // Optional SMTP authentication password.
+	FromName string // Optional display name for the From header.
+	FromAddr string // Default sender email address (required).
 }
 
 var retryDelay = 2 * time.Second

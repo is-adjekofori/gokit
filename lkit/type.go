@@ -17,7 +17,7 @@ type Logger interface {
 	With(args ...any) Logger
 }
 
-// Config controls how New builds a Logger.
+// LogConfig controls how [New] builds a [Logger].
 type LogConfig struct {
 	Level  string    // "debug", "info", "warn", "error". Defaults to info.
 	Format string    // "text" or "json". Defaults to text.
