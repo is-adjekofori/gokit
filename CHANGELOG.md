@@ -7,7 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
 ### Added
+- `dkit`: Driver-agnostic `database/sql` connection pool helper (`Open`, `DatabaseConfig`, `DefaultPingTimeout`) with startup ping verification, optional `InitQueries`, and convenience SQLite PRAGMA constants (`SQLiteForeignKeysOn`, `SQLiteJournalModeWAL`).
 - `fkit`: Added `SetNullDefault()` on field types (including `ToOneReference`) to default unset fields to `NULL` without overwriting explicitly set values.
 
 ## [0.1.0] - 2026-11-30
@@ -23,5 +26,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `skit`: Typed environment variable getters (`GetStr`, `GetInt`, `GetBool`, `GetDuration`, `GetList`) with fallback defaults.
 - `vkit`: Input validator collecting `fkit` field validation errors into structured `ekit` errors.
 
-[Unreleased]: https://github.com/is-adjekofori/gokit/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/is-adjekofori/gokit/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/is-adjekofori/gokit/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/is-adjekofori/gokit/releases/tag/v0.1.0

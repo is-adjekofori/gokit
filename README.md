@@ -22,6 +22,7 @@ Import only the kits you need—each kit lives in its own package under `github.
 | Kit              | Purpose                  | Highlights                                                                                                                         |
 | ---------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
 | [`ckit`](./ckit) | Cache management         | `Cacher` interface with Redis (`NewRedisCache`) and in-memory mock (`NewMockCache`) implementations                                |
+| [`dkit`](./dkit) | Database connection setup | Driver-agnostic `database/sql` pool setup (`Open`) with startup ping, init queries, and SQLite PRAGMA constants                    |
 | [`ekit`](./ekit) | Domain error handling    | Separates internal log context (`msg` + wrapped cause) from safe, user-facing `Details()` for API responses                        |
 | [`fkit`](./fkit) | Three-state typed fields | `unset` / `null` / `set` semantics for `string`, `int64`, `float64`, `bool`, `enum`, `password`, `datetime`, and entity references |
 | [`hkit`](./hkit) | HTTP JSON helpers        | Strict JSON request decoding (`ReadJSON`), JSON responses (`WriteJSON`), and automatic `ekit.DomainError` → HTTP status mapping    |
