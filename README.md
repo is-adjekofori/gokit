@@ -5,7 +5,7 @@
 [![Go Version](https://img.shields.io/github/go-mod/go-version/is-adjekofori/gokit)](go.mod)
 [![License](https://img.shields.io/github/license/is-adjekofori/gokit)](LICENSE)
 
-**gokit** is a Swiss Army knife for backend development in Go. It bundles the everyday building blocks—structured errors, HTTP JSON helpers, logging, caching, validation, typed fields, SQL repository helpers, email, and environment configuration—into small, composable packages so you can bootstrap a backend or API project with far less boilerplate.
+**gokit** is a Swiss Army knife for developing backend api services in Go. It bundles the everyday building blocks—structured errors, HTTP JSON helpers, logging, caching, validation, typed fields, SQL repository helpers, email, and environment configuration—into small, composable packages so you can bootstrap a backend or API project with far less boilerplate.
 
 > **Status (`v0.x` — Pre-release):** `gokit` is currently in early development and open for feedback. Public APIs may change before `v1.0.0`.
 
@@ -19,17 +19,17 @@ Import only the kits you need—each kit lives in its own package under `github.
 
 ## Kits Overview
 
-| Kit | Purpose | Highlights |
-| --- | --- | --- |
-| [`ckit`](./ckit) | Cache management | `Cacher` interface with Redis (`NewRedisCache`) and in-memory mock (`NewMockCache`) implementations |
-| [`ekit`](./ekit) | Domain error handling | Separates internal log context (`msg` + wrapped cause) from safe, user-facing `Details()` for API responses |
+| Kit              | Purpose                  | Highlights                                                                                                                         |
+| ---------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| [`ckit`](./ckit) | Cache management         | `Cacher` interface with Redis (`NewRedisCache`) and in-memory mock (`NewMockCache`) implementations                                |
+| [`ekit`](./ekit) | Domain error handling    | Separates internal log context (`msg` + wrapped cause) from safe, user-facing `Details()` for API responses                        |
 | [`fkit`](./fkit) | Three-state typed fields | `unset` / `null` / `set` semantics for `string`, `int64`, `float64`, `bool`, `enum`, `password`, `datetime`, and entity references |
-| [`hkit`](./hkit) | HTTP JSON helpers | Strict JSON request decoding (`ReadJSON`), JSON responses (`WriteJSON`), and automatic `ekit.DomainError` → HTTP status mapping |
-| [`lkit`](./lkit) | Structured logging | Thin `log/slog` wrapper with a swappable `Logger` interface and context-aware fields (`WithFields`) |
-| [`mkit`](./mkit) | Email delivery | `Mailer` interface with SMTP (`NewSMTPMailer`) and development log (`NewLogMailer`) mailers plus Go HTML/text templates |
-| [`rkit`](./rkit) | SQL repository utilities | Generic `sqlx` CRUD helpers, composable SQL `Filter` builder, joins, and optional cache integration via `ckit` |
-| [`skit`](./skit) | Environment settings | Typed environment variable getters (`GetStr`, `GetInt`, `GetBool`, `GetDuration`, `GetList`) with fallback defaults |
-| [`vkit`](./vkit) | Input validation | Collects validation errors across `fkit` fields and produces a structured `ekit` bad-data error |
+| [`hkit`](./hkit) | HTTP JSON helpers        | Strict JSON request decoding (`ReadJSON`), JSON responses (`WriteJSON`), and automatic `ekit.DomainError` → HTTP status mapping    |
+| [`lkit`](./lkit) | Structured logging       | Thin `log/slog` wrapper with a swappable `Logger` interface and context-aware fields (`WithFields`)                                |
+| [`mkit`](./mkit) | Email delivery           | `Mailer` interface with SMTP (`NewSMTPMailer`) and development log (`NewLogMailer`) mailers plus Go HTML/text templates            |
+| [`rkit`](./rkit) | SQL repository utilities | Generic `sqlx` CRUD helpers, composable SQL `Filter` builder, joins, and optional cache integration via `ckit`                     |
+| [`skit`](./skit) | Environment settings     | Typed environment variable getters (`GetStr`, `GetInt`, `GetBool`, `GetDuration`, `GetList`) with fallback defaults                |
+| [`vkit`](./vkit) | Input validation         | Collects validation errors across `fkit` fields and produces a structured `ekit` bad-data error                                    |
 
 ## Quick Start
 
