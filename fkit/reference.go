@@ -58,6 +58,14 @@ func (r *ToOneReference[I, O]) SetNull() {
 	r.field.SetNull()
 }
 
+// SetNullDefault sets the reference index to NULL and clears any loaded object
+// if no value (or NULL) has been set yet.
+func (r *ToOneReference[I, O]) SetNullDefault() {
+	if r.state == stateUnset {
+		r.SetNull()
+	}
+}
+
 // SetPtr assigns the reference index from a pointer (nil sets NULL) and clears
 // any loaded object, because it may no longer match the new index.
 func (r *ToOneReference[I, O]) SetPtr(val *I) {

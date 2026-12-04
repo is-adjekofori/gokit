@@ -178,3 +178,54 @@ func TestPasswordField_SetClearsHash(t *testing.T) {
 		t.Fatal("Value returned stale hash after Set")
 	}
 }
+
+func TestField_SetNullDefault(t *testing.T) {
+	// Unset field transitions to stateNull so Value() succeeds with nil.
+	var unset StringField
+	unset.SetNullDefault()
+	if !unset.IsSet() || !unset.IsNull() {
+		t.Fatal("SetNullDefault on unset field should transition to stateNull")
+	}
+	if v, err := unset.Value(); err != nil || v != nil {
+		t.Fatalf("Value() after SetNullDefault = (%v, %v), want (nil, nil)", v, err)
+	}
+
+	// Concrete set field is left untouched.
+	var set StringField
+	set.Set("keep")
+	set.SetNullDefault()
+	if v, ok := set.Get(); !ok || v != "keep" {
+		t.Fatalf("SetNullDefault overwrote concrete value: Get() = (%q, %v)", v, ok)
+	}
+
+	// Explicitly null field remains stateNull.
+	var explicitNull Int64Field
+	explicitNull.SetNull()
+	explicitNull.SetNullDefault()
+	if !explicitNull.IsSet() || !explicitNull.IsNull() {
+		t.Fatal("SetNullDefault should preserve stateNull")
+	}
+
+	// ToOneReference clears loaded object when transitioning from unset to null,
+	// and preserves both index and object when already set.
+	var refUnset ToOneReference[int64, refClient]
+	refUnset.SetObject(&refClient{Name: "Ama"})
+	refUnset.SetNullDefault()
+	if !refUnset.IsSet() || !refUnset.IsNull() {
+		t.Fatal("ToOneReference.SetNullDefault on unset should transition to stateNull")
+	}
+	if _, ok := refUnset.Object(); ok {
+		t.Fatal("ToOneReference.SetNullDefault must clear loaded object")
+	}
+
+	var refSet ToOneReference[int64, refClient]
+	refSet.Set(7)
+	refSet.SetObject(&refClient{Name: "Kojo"})
+	refSet.SetNullDefault()
+	if v, ok := refSet.Get(); !ok || v != 7 {
+		t.Fatalf("ToOneReference.SetNullDefault overwrote set index: (%d, %v)", v, ok)
+	}
+	if _, ok := refSet.Object(); !ok {
+		t.Fatal("ToOneReference.SetNullDefault should keep loaded object when already set")
+	}
+}

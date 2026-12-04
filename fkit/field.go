@@ -49,6 +49,13 @@ func (f *field[T]) SetDefault(defaultVal T) {
 	}
 }
 
+// SetNullDefault sets the field to NULL if no value (or NULL) has been set yet.
+func (f *field[T]) SetNullDefault() {
+	if f.state == stateUnset {
+		f.SetNull()
+	}
+}
+
 // Get returns the value and true if the field holds a non-null value,
 // or the zero value of T and false if the field is unset or NULL.
 func (f field[T]) Get() (T, bool) {

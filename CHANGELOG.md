@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `fkit`: Added `SetNullDefault()` on field types (including `ToOneReference`) to default unset fields to `NULL` without overwriting explicitly set values.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added
