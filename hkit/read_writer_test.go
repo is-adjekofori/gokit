@@ -1,11 +1,14 @@
 package hkit
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/is-adjekofori/gokit/ekit"
@@ -93,5 +96,32 @@ func TestDomainError2HTTPResponse(t *testing.T) {
 				t.Fatalf("details = %v, want %v", got.Details, tc.wantDetails)
 			}
 		})
+	}
+}
+
+func TestDomainError2HTTPResponse_PreservesWrappedErrorInLogs(t *testing.T) {
+	var logBuf bytes.Buffer
+	log := lkit.New(&lkit.LogConfig{Level: "debug", Format: "text", Output: &logBuf})
+	rw := NewHttpReadWriter(log)
+
+	base := ekit.ErrorD("store: no rows", ekit.ErrNotFound, nil, "user not found")
+	wrapped := fmt.Errorf("handler: fetch user 42: %w", base)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/users/42", nil)
+	rw.DomainError2HTTPResponse(rec, req, wrapped)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNotFound)
+	}
+	var got JsonErrorResponse
+	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if !slices.Equal(got.Details, []string{"user not found"}) {
+		t.Fatalf("details = %v, want [user not found]", got.Details)
+	}
+	if !strings.Contains(logBuf.String(), "handler: fetch user 42") {
+		t.Fatalf("expected wrapped error context in logs, got %q", logBuf.String())
 	}
 }

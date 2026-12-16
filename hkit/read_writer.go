@@ -34,19 +34,19 @@ func (rw *HttpReadWriter) DomainError2HTTPResponse(w http.ResponseWriter, r *htt
 	if de, ok := errors.AsType[*ekit.DomainError](err); ok {
 		switch de.Type() {
 		case ekit.ErrBadData:
-			rw.BadRequestResponse(w, r, de)
+			rw.BadRequestResponse(w, r, err)
 		case ekit.ErrUnauthorized:
-			rw.UnauthorizedErrorResponse(w, r, de)
+			rw.UnauthorizedErrorResponse(w, r, err)
 		case ekit.ErrForbidden:
-			rw.ForbiddenErrorResponse(w, r, de)
+			rw.ForbiddenErrorResponse(w, r, err)
 		case ekit.ErrNotFound:
-			rw.NotFoundResponse(w, r, de)
+			rw.NotFoundResponse(w, r, err)
 		case ekit.ErrDataConflict:
-			rw.ConflictResponse(w, r, de)
+			rw.ConflictResponse(w, r, err)
 		case ekit.ErrNotImplemented:
-			rw.NotImplementedResponse(w, r, de)
+			rw.NotImplementedResponse(w, r, err)
 		case ekit.ErrInternal:
-			rw.InternalServerError(w, r, de)
+			rw.InternalServerError(w, r, err)
 		default:
 			rw.InternalServerError(w, r, errors.New("invalid domain error type"))
 		}
