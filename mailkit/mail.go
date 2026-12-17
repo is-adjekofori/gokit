@@ -1,4 +1,4 @@
-package mkit
+package mailkit
 
 import (
 	"bytes"

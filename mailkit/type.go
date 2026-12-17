@@ -1,4 +1,4 @@
-// Package mkit provides an email delivery abstraction ([Mailer]) with an SMTP
+// Package mailkit provides an email delivery abstraction ([Mailer]) with an SMTP
 // implementation ([NewSMTPMailer]) and a development logger implementation
 // ([NewLogMailer]).
 //
@@ -10,7 +10,7 @@
 //	welcome.html.tmpl     // optional HTML body (html/template)
 //
 // At least one of the .txt.tmpl or .html.tmpl body templates must exist.
-package mkit
+package mailkit
 
 import (
 	"context"
