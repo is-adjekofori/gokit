@@ -9,7 +9,7 @@
 //		Email string
 //	}
 //
-//	func (User) Migrate(t mkit.TableBuilder) {
+//	func (User) Migrate(t *mkit.TableBuilder) {
 //		t.TableName("users")
 //		t.Int64Column("id").PrimaryKey().AutoIncrement()
 //		t.StringColumn("email").NotNull().Unique().MaxLen(255)

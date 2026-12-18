@@ -19,7 +19,7 @@ func Collect(models ...Migrator) (*Schema, error) {
 			return nil, fmt.Errorf("%w: nil migrator at index %d", ErrInvalidSchema, i)
 		}
 
-		tb := newTableBuilder()
+		tb := &TableBuilder{}
 		model.Migrate(tb)
 
 		tbl, err := tb.build()
@@ -57,231 +57,9 @@ func Collect(models ...Migrator) (*Schema, error) {
 	}, nil
 }
 
-// ---------- internal builder implementation ----------
-
-type tableBuilder struct {
-	name        string
-	columns     []*columnBuilder
-	tablePK     []string
-	tablePKSet  bool
-	uniques     []*UniqueConstraint
-	checks      []*CheckConstraint
-	foreignKeys []*ForeignKey
-	indexes     []*Index
-	errs        []error
-}
-
-func newTableBuilder() *tableBuilder {
-	return &tableBuilder{}
-}
-
-func (tb *tableBuilder) TableName(name string) {
-	tb.name = strings.TrimSpace(name)
-}
-
-func (tb *tableBuilder) addColumn(col *Column) *columnBuilder {
-	cb := &columnBuilder{
-		tb:  tb,
-		col: col,
-	}
-	tb.columns = append(tb.columns, cb)
-	return cb
-}
-
-func (tb *tableBuilder) StringColumn(name string) ColumnBuilder {
-	return tb.addColumn(&Column{Name: strings.TrimSpace(name), Type: TypeString})
-}
-
-func (tb *tableBuilder) IntColumn(name string) ColumnBuilder {
-	return tb.addColumn(&Column{Name: strings.TrimSpace(name), Type: TypeInt})
-}
-
-func (tb *tableBuilder) Int64Column(name string) ColumnBuilder {
-	return tb.addColumn(&Column{Name: strings.TrimSpace(name), Type: TypeInt64})
-}
-
-func (tb *tableBuilder) Float64Column(name string) ColumnBuilder {
-	return tb.addColumn(&Column{Name: strings.TrimSpace(name), Type: TypeFloat64})
-}
-
-func (tb *tableBuilder) DecimalColumn(name string, precision, scale int) ColumnBuilder {
-	return tb.addColumn(&Column{
-		Name:      strings.TrimSpace(name),
-		Type:      TypeDecimal,
-		Precision: precision,
-		Scale:     scale,
-	})
-}
-
-func (tb *tableBuilder) BoolColumn(name string) ColumnBuilder {
-	return tb.addColumn(&Column{Name: strings.TrimSpace(name), Type: TypeBool})
-}
-
-func (tb *tableBuilder) DateTimeColumn(name string) ColumnBuilder {
-	return tb.addColumn(&Column{Name: strings.TrimSpace(name), Type: TypeDateTime})
-}
-
-func (tb *tableBuilder) DateColumn(name string) ColumnBuilder {
-	return tb.addColumn(&Column{Name: strings.TrimSpace(name), Type: TypeDate})
-}
-
-func (tb *tableBuilder) BytesColumn(name string) ColumnBuilder {
-	return tb.addColumn(&Column{Name: strings.TrimSpace(name), Type: TypeBytes})
-}
-
-func (tb *tableBuilder) UUIDColumn(name string) ColumnBuilder {
-	return tb.addColumn(&Column{Name: strings.TrimSpace(name), Type: TypeUUID})
-}
-
-func (tb *tableBuilder) JSONColumn(name string) ColumnBuilder {
-	return tb.addColumn(&Column{Name: strings.TrimSpace(name), Type: TypeJSON})
-}
-
-func (tb *tableBuilder) EnumColumn(name string, values ...string) ColumnBuilder {
-	cloned := slices.Clone(values)
-	return tb.addColumn(&Column{
-		Name:       strings.TrimSpace(name),
-		Type:       TypeEnum,
-		EnumValues: cloned,
-	})
-}
-
-func (tb *tableBuilder) CustomColumn(name string, rawType string) ColumnBuilder {
-	return tb.addColumn(&Column{
-		Name:    strings.TrimSpace(name),
-		Type:    TypeCustom,
-		RawType: strings.TrimSpace(rawType),
-	})
-}
-
-func (tb *tableBuilder) PrimaryKey(columns ...string) {
-	if tb.tablePKSet {
-		tb.errs = append(tb.errs, fmt.Errorf("duplicate table-level PrimaryKey declaration"))
-		return
-	}
-	tb.tablePKSet = true
-	tb.tablePK = trimSlice(columns)
-}
-
-func (tb *tableBuilder) Unique(name string, columns ...string) {
-	tb.uniques = append(tb.uniques, &UniqueConstraint{
-		Name:    strings.TrimSpace(name),
-		Columns: trimSlice(columns),
-	})
-}
-
-func (tb *tableBuilder) ForeignKey(column, refTable, refColumn string) ForeignKeyBuilder {
-	fk := &ForeignKey{
-		Column:    strings.TrimSpace(column),
-		RefTable:  strings.TrimSpace(refTable),
-		RefColumn: strings.TrimSpace(refColumn),
-	}
-	tb.foreignKeys = append(tb.foreignKeys, fk)
-	return &foreignKeyBuilder{fk: fk}
-}
-
-func (tb *tableBuilder) Index(name string, columns ...string) {
-	tb.indexes = append(tb.indexes, &Index{
-		Name:    strings.TrimSpace(name),
-		Columns: trimSlice(columns),
-		Unique:  false,
-	})
-}
-
-func (tb *tableBuilder) UniqueIndex(name string, columns ...string) {
-	tb.indexes = append(tb.indexes, &Index{
-		Name:    strings.TrimSpace(name),
-		Columns: trimSlice(columns),
-		Unique:  true,
-	})
-}
-
-func (tb *tableBuilder) Check(name string, expr string) {
-	tb.checks = append(tb.checks, &CheckConstraint{
-		Name: strings.TrimSpace(name),
-		Expr: strings.TrimSpace(expr),
-	})
-}
-
-type columnBuilder struct {
-	tb         *tableBuilder
-	col        *Column
-	maxLenSet  bool
-	defaultSet bool
-	checkSet   bool
-	indexed    bool
-}
-
-func (cb *columnBuilder) PrimaryKey() ColumnBuilder {
-	cb.col.PrimaryKey = true
-	cb.col.NotNull = true
-	return cb
-}
-
-func (cb *columnBuilder) AutoIncrement() ColumnBuilder {
-	cb.col.AutoIncrement = true
-	return cb
-}
-
-func (cb *columnBuilder) NotNull() ColumnBuilder {
-	cb.col.NotNull = true
-	return cb
-}
-
-func (cb *columnBuilder) Unique() ColumnBuilder {
-	cb.col.Unique = true
-	return cb
-}
-
-func (cb *columnBuilder) Index() ColumnBuilder {
-	cb.indexed = true
-	return cb
-}
-
-func (cb *columnBuilder) Default(expr string) ColumnBuilder {
-	cb.defaultSet = true
-	cb.col.Default = strings.TrimSpace(expr)
-	return cb
-}
-
-func (cb *columnBuilder) MaxLen(n int) ColumnBuilder {
-	cb.maxLenSet = true
-	cb.col.MaxLen = n
-	return cb
-}
-
-func (cb *columnBuilder) Check(expr string) ColumnBuilder {
-	cb.checkSet = true
-	cb.col.Check = strings.TrimSpace(expr)
-	return cb
-}
-
-func (cb *columnBuilder) References(refTable, refColumn string) ForeignKeyBuilder {
-	return cb.tb.ForeignKey(cb.col.Name, refTable, refColumn)
-}
-
-type foreignKeyBuilder struct {
-	fk *ForeignKey
-}
-
-func (fb *foreignKeyBuilder) OnDelete(action ReferentialAction) ForeignKeyBuilder {
-	fb.fk.OnDelete = action
-	return fb
-}
-
-func (fb *foreignKeyBuilder) OnUpdate(action ReferentialAction) ForeignKeyBuilder {
-	fb.fk.OnUpdate = action
-	return fb
-}
-
-func (fb *foreignKeyBuilder) ConstraintName(name string) ForeignKeyBuilder {
-	fb.fk.Name = strings.TrimSpace(name)
-	return fb
-}
-
 // ---------- validation & normalization ----------
 
-func (tb *tableBuilder) build() (*Table, error) {
+func (tb *TableBuilder) build() (*Table, error) {
 	if tb.name == "" {
 		return nil, fmt.Errorf("%w: table name is required", ErrInvalidSchema)
 	}
@@ -361,7 +139,7 @@ func (tb *tableBuilder) build() (*Table, error) {
 	}, nil
 }
 
-func validateColumn(tableName string, cb *columnBuilder) error {
+func validateColumn(tableName string, cb *ColumnBuilder) error {
 	col := cb.col
 
 	if cb.maxLenSet {
