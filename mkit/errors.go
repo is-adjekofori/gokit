@@ -2,8 +2,20 @@ package mkit
 
 import "errors"
 
-// ErrInvalidSchema is returned when one or more models declare an invalid or
-// inconsistent table schema (for example: a missing table name, duplicate
-// table or column names, invalid column options, unknown foreign-key targets,
-// or circular table dependencies).
-var ErrInvalidSchema = errors.New("mkit: invalid schema")
+var (
+	// ErrInvalidSchema is returned when one or more models declare an invalid or
+	// inconsistent table schema (for example: a missing table name, duplicate
+	// table or column names, invalid column options, unknown foreign-key targets,
+	// or circular table dependencies).
+	ErrInvalidSchema = errors.New("mkit: invalid schema")
+
+	// ErrNoChanges is returned by [Diff] when the previous and next schemas are
+	// identical and no migration operations are needed.
+	ErrNoChanges = errors.New("mkit: no schema changes")
+
+	// ErrInvalidOperation is returned by [Apply], [Replay], or a [Dialect] when
+	// a changelog operation is malformed or cannot be applied to the current
+	// schema state (for example, a typo introduced when hand-editing a YAML
+	// changelog).
+	ErrInvalidOperation = errors.New("mkit: invalid operation")
+)
