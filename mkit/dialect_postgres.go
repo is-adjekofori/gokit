@@ -32,6 +32,25 @@ func (postgresDialect) QuoteIdent(ident string) string {
 	return `"` + strings.ReplaceAll(ident, `"`, `""`) + `"`
 }
 
+func (postgresDialect) Placeholder(index int) string {
+	return fmt.Sprintf("$%d", index)
+}
+
+func (d postgresDialect) CreateMigrationsTableSQL(tableName string) string {
+	tblQ := d.QuoteIdent(tableName)
+	pkQ := d.QuoteIdent(pgPKName(tableName))
+	return fmt.Sprintf(
+		"CREATE TABLE IF NOT EXISTS %s (\n"+
+			"    \"version\" TEXT NOT NULL,\n"+
+			"    \"name\" TEXT NOT NULL,\n"+
+			"    \"checksum\" TEXT NOT NULL,\n"+
+			"    \"applied_at\" TIMESTAMPTZ NOT NULL DEFAULT now(),\n"+
+			"    CONSTRAINT %s PRIMARY KEY (\"version\")\n"+
+			");",
+		tblQ, pkQ,
+	)
+}
+
 func (postgresDialect) ColumnTypeSQL(col *Column) (string, error) {
 	if col == nil {
 		return "", fmt.Errorf("%w: nil column", ErrInvalidOperation)

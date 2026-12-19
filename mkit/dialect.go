@@ -18,8 +18,15 @@ type Dialect interface {
 	// QuoteIdent quotes a SQL identifier (table, column, constraint, or index
 	// name) using the vendor's quoting syntax.
 	QuoteIdent(ident string) string
+	// Placeholder returns the vendor's bind-parameter placeholder for the
+	// 1-based parameter position index (for example, "$1" on PostgreSQL or "?"
+	// on SQLite/MySQL).
+	Placeholder(index int) string
 	// ColumnTypeSQL returns the vendor-specific SQL type expression for col.
 	ColumnTypeSQL(col *Column) (string, error)
+	// CreateMigrationsTableSQL returns the idempotent DDL statement that creates
+	// the migration tracking table if it does not already exist.
+	CreateMigrationsTableSQL(tableName string) string
 	// RenderUp translates an upward Changelog into vendor-specific SQL
 	// statements given the schema state prior to applying cl.
 	RenderUp(cl *Changelog, prev *Schema) ([]string, error)

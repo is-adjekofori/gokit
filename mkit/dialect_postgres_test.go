@@ -13,9 +13,11 @@ type dummyDialect struct {
 	name string
 }
 
-func (d dummyDialect) Name() string                                        { return d.name }
-func (d dummyDialect) QuoteIdent(id string) string                         { return "`" + id + "`" }
-func (d dummyDialect) ColumnTypeSQL(*mkit.Column) (string, error)          { return "TEXT", nil }
+func (d dummyDialect) Name() string                                              { return d.name }
+func (d dummyDialect) QuoteIdent(id string) string                               { return "`" + id + "`" }
+func (d dummyDialect) Placeholder(int) string                                    { return "?" }
+func (d dummyDialect) ColumnTypeSQL(*mkit.Column) (string, error)                { return "TEXT", nil }
+func (d dummyDialect) CreateMigrationsTableSQL(tableName string) string          { return "CREATE TABLE IF NOT EXISTS " + tableName }
 func (d dummyDialect) RenderUp(*mkit.Changelog, *mkit.Schema) ([]string, error)   { return nil, nil }
 func (d dummyDialect) RenderDown(*mkit.Changelog, *mkit.Schema) ([]string, error) { return nil, nil }
 

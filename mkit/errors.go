@@ -22,4 +22,18 @@ var (
 	// ErrUnknownDialect is returned by [DialectByName] when no dialect is
 	// registered under the requested name.
 	ErrUnknownDialect = errors.New("mkit: unknown dialect")
+
+	// ErrChecksumMismatch is returned by [Runner] when an already-applied YAML
+	// changelog file differs from the SHA-256 checksum recorded in the database
+	// tracking table.
+	ErrChecksumMismatch = errors.New("mkit: changelog checksum mismatch")
+
+	// ErrMissingChangelog is returned by [Runner] when a migration version
+	// recorded in the database tracking table is missing from the configured
+	// changelog filesystem.
+	ErrMissingChangelog = errors.New("mkit: missing changelog file")
+
+	// ErrMigrationFailed is returned by [Runner] when executing generated SQL
+	// against the database fails.
+	ErrMigrationFailed = errors.New("mkit: migration failed")
 )
