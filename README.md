@@ -26,9 +26,10 @@ Import only the kits you need—each kit lives in its own package under `github.
 | [`ekit`](./ekit) | Domain error handling    | Separates internal log context (`msg` + wrapped cause) from safe, user-facing `Details()` for API responses                        |
 | [`fkit`](./fkit) | Three-state typed fields | `unset` / `null` / `set` semantics for `string`, `int64`, `float64`, `bool`, `enum`, `password`, `datetime`, and entity references |
 | [`hkit`](./hkit) | HTTP JSON helpers        | Strict JSON request decoding (`ReadJSON`), JSON responses (`WriteJSON`), and automatic `ekit.DomainError` → HTTP status mapping    |
-| [`lkit`](./lkit) | Structured logging       | Thin `log/slog` wrapper with a swappable `Logger` interface and context-aware fields (`WithFields`)                                |
-| [`mkit`](./mkit) | Email delivery           | `Mailer` interface with SMTP (`NewSMTPMailer`) and development log (`NewLogMailer`) mailers plus Go HTML/text templates            |
-| [`rkit`](./rkit) | SQL repository utilities | Generic `sqlx` CRUD helpers, composable SQL `Filter` builder, joins, and optional cache integration via `ckit`                     |
+| [`lkit`](./lkit)       | Structured logging        | Thin `log/slog` wrapper with a swappable `Logger` interface and context-aware fields (`WithFields`)                                     |
+| [`mailkit`](./mailkit) | Email delivery            | `Mailer` interface with SMTP (`NewSMTPMailer`) and development log (`NewLogMailer`) mailers plus Go HTML/text templates                 |
+| [`mkit`](./mkit)       | Declarative migrations    | Fluent `Migrator` schema API, editable YAML changelogs, on-the-fly PostgreSQL `Runner` (`Up`/`Down`/`Status`), and `cmd/mkit` CLI       |
+| [`rkit`](./rkit)       | SQL repository utilities  | Generic `sqlx` CRUD helpers, composable SQL `Filter` builder, joins, and optional cache integration via `ckit`                          |
 | [`skit`](./skit) | Environment settings     | Typed environment variable getters (`GetStr`, `GetInt`, `GetBool`, `GetDuration`, `GetList`) with fallback defaults                |
 | [`vkit`](./vkit) | Input validation         | Collects validation errors across `fkit` fields and produces a structured `ekit` bad-data error                                    |
 
@@ -101,13 +102,14 @@ func main() {
 
 ## Documentation
 
-Full API reference documentation is generated from GoDoc comments and will be available on [pkg.go.dev/github.com/is-adjekofori/gokit](https://pkg.go.dev/github.com/is-adjekofori/gokit) once `v0.1.0` is published.
+Full API reference documentation is generated from GoDoc comments and available on [pkg.go.dev/github.com/is-adjekofori/gokit](https://pkg.go.dev/github.com/is-adjekofori/gokit).
 
 ## What's Next
 
-The next major feature planned for an upcoming release is a kit that **generates SQL migrations from domain/model changes**—aiming to bridge the gap between Go domain structs (such as models built with `fkit`) and database schema evolution without heavy ORM lock-in.
+- Expanding `mkit` with additional SQL vendor dialects (such as SQLite and MySQL) on top of the pluggable `Dialect` interface.
+- Common HTTP middlewares in `hkit` and dedicated per-kit `README.md` guides.
 
-This idea is still early and the design is intentionally open. If you have thoughts on how you'd want this to work (struct tags vs. AST parsing, schema diffing, dialect support, or up/down migration workflows), I'd love to hear them!
+Feedback and ideas on new dialects, kits, or ergonomics are always welcome!
 
 ## Feedback & Contributing
 

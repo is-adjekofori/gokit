@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** Renamed the email delivery package from `mkit` to `mailkit` (`github.com/is-adjekofori/gokit/mailkit`) to free `mkit` for the migration kit.
+
+### Added
+- `mkit`: Declarative SQL migration toolkit (`Migrator`, fluent `*TableBuilder` / `*ColumnBuilder` / `*ForeignKeyBuilder`, `Collect`, upward-only editable YAML `Changelog` storage, defensive `RenameResolver` + `Diff`, `Apply`/`Replay`, pluggable `Dialect` registry with `Postgres()` rendering both `Up` and inferred `Down` SQL, and an on-the-fly `*sql.DB` `Runner` with `mkit_migrations` version/checksum tracking).
+- `cmd/mkit`: Interactive CLI (`init`, `generate`/`gen`/`diff`, `preview`, `inspect`) that scans configured Go packages for `mkit.Migrator` models, prompts on ambiguous table/column renames, and stores YAML changelogs in a configurable directory.
+
 ## [0.2.1] - 2026-12-16
 
 ### Fixed
