@@ -18,4 +18,8 @@ var (
 	// schema state (for example, a typo introduced when hand-editing a YAML
 	// changelog).
 	ErrInvalidOperation = errors.New("mkit: invalid operation")
+
+	// ErrUnknownDialect is returned by [DialectByName] when no dialect is
+	// registered under the requested name.
+	ErrUnknownDialect = errors.New("mkit: unknown dialect")
 )

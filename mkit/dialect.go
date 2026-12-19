@@ -1,5 +1,11 @@
 package mkit
 
+import (
+	"fmt"
+	"strings"
+	"sync"
+)
+
 // Dialect defines the vendor-specific SQL contract implemented for each
 // supported database engine.
 //
@@ -20,4 +26,41 @@ type Dialect interface {
 	// RenderDown infers and renders the reverse (rollback) SQL statements for
 	// an upward Changelog given the schema state prior to applying cl.
 	RenderDown(cl *Changelog, prev *Schema) ([]string, error)
+}
+
+var (
+	dialectMu       sync.RWMutex
+	dialectRegistry = map[string]Dialect{
+		"postgres":   Postgres(),
+		"postgresql": Postgres(),
+	}
+)
+
+// RegisterDialect registers a custom or third-party [Dialect] under its
+// normalized lowercase [Dialect.Name] so it can be resolved via [DialectByName].
+func RegisterDialect(d Dialect) error {
+	if d == nil {
+		return fmt.Errorf("%w: dialect must not be nil", ErrUnknownDialect)
+	}
+	name := strings.ToLower(strings.TrimSpace(d.Name()))
+	if name == "" {
+		return fmt.Errorf("%w: dialect name must not be empty", ErrUnknownDialect)
+	}
+	dialectMu.Lock()
+	defer dialectMu.Unlock()
+	dialectRegistry[name] = d
+	return nil
+}
+
+// DialectByName resolves a registered [Dialect] by name (case-insensitive).
+// Built-in names include "postgres" (alias "postgresql").
+func DialectByName(name string) (Dialect, error) {
+	key := strings.ToLower(strings.TrimSpace(name))
+	dialectMu.RLock()
+	d, ok := dialectRegistry[key]
+	dialectMu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownDialect, name)
+	}
+	return d, nil
 }
