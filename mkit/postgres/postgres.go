@@ -1,16 +1,40 @@
-package mkit
+// Package postgres implements the PostgreSQL [mkit.Dialect] for rendering
+// upward DDL and inferring downward (rollback) DDL from [mkit.Changelog] files.
+//
+// Importing this package registers the dialect under "postgres" (and alias
+// "postgresql") with [mkit.RegisterDialect] so it can be resolved via
+// [mkit.DialectByName] or [mkit.DialectFromDSN]. Callers wiring [mkit.NewRunner]
+// can also pass [New] directly:
+//
+//	import (
+//		"github.com/is-adjekofori/gokit/mkit"
+//		"github.com/is-adjekofori/gokit/mkit/postgres"
+//	)
+//
+//	runner, err := mkit.NewRunner(mkit.RunnerConfig{
+//		DB:      db,
+//		FS:      migFS,
+//		Dialect: postgres.New(),
+//	})
+package postgres
 
 import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/is-adjekofori/gokit/mkit"
 )
 
-type postgresDialect struct{}
+type dialect struct{}
 
-var defaultPostgres Dialect = postgresDialect{}
+var instance mkit.Dialect = dialect{}
 
-// Postgres returns the built-in PostgreSQL [Dialect] implementation.
+func init() {
+	_ = mkit.RegisterDialect(instance, "postgresql")
+}
+
+// New returns the PostgreSQL [mkit.Dialect] implementation.
 //
 // Type and constraint conventions:
 //   - Identifiers are always double-quoted (`"ident"`).
@@ -20,25 +44,25 @@ var defaultPostgres Dialect = postgresDialect{}
 //   - DateTime columns map to `TIMESTAMPTZ` and JSON columns map to `JSONB`.
 //   - RenderUp and RenderDown return individual SQL statements without wrapping
 //     `BEGIN`/`COMMIT` transactions.
-func Postgres() Dialect {
-	return defaultPostgres
+func New() mkit.Dialect {
+	return instance
 }
 
-func (postgresDialect) Name() string {
+func (dialect) Name() string {
 	return "postgres"
 }
 
-func (postgresDialect) QuoteIdent(ident string) string {
+func (dialect) QuoteIdent(ident string) string {
 	return `"` + strings.ReplaceAll(ident, `"`, `""`) + `"`
 }
 
-func (postgresDialect) Placeholder(index int) string {
+func (dialect) Placeholder(index int) string {
 	return fmt.Sprintf("$%d", index)
 }
 
-func (d postgresDialect) CreateMigrationsTableSQL(tableName string) string {
+func (d dialect) CreateMigrationsTableSQL(tableName string) string {
 	tblQ := d.QuoteIdent(tableName)
-	pkQ := d.QuoteIdent(pgPKName(tableName))
+	pkQ := d.QuoteIdent(pkName(tableName))
 	return fmt.Sprintf(
 		"CREATE TABLE IF NOT EXISTS %s (\n"+
 			"    \"version\" TEXT NOT NULL,\n"+
@@ -51,88 +75,57 @@ func (d postgresDialect) CreateMigrationsTableSQL(tableName string) string {
 	)
 }
 
-func (postgresDialect) ColumnTypeSQL(col *Column) (string, error) {
+func (dialect) ColumnTypeSQL(col *mkit.Column) (string, error) {
 	if col == nil {
-		return "", fmt.Errorf("%w: nil column", ErrInvalidOperation)
+		return "", fmt.Errorf("%w: nil column", mkit.ErrInvalidOperation)
 	}
 	switch col.Type {
-	case TypeString:
+	case mkit.TypeString:
 		if col.MaxLen < 0 {
-			return "", fmt.Errorf("%w: column %q: max_len must be positive", ErrInvalidOperation, col.Name)
+			return "", fmt.Errorf("%w: column %q: max_len must be positive", mkit.ErrInvalidOperation, col.Name)
 		}
 		if col.MaxLen > 0 {
 			return fmt.Sprintf("VARCHAR(%d)", col.MaxLen), nil
 		}
 		return "TEXT", nil
-	case TypeInt:
+	case mkit.TypeInt:
 		return "INTEGER", nil
-	case TypeInt64:
+	case mkit.TypeInt64:
 		return "BIGINT", nil
-	case TypeFloat64:
+	case mkit.TypeFloat64:
 		return "DOUBLE PRECISION", nil
-	case TypeDecimal:
+	case mkit.TypeDecimal:
 		if col.Precision <= 0 || col.Scale < 0 || col.Scale > col.Precision {
-			return "", fmt.Errorf("%w: column %q: invalid decimal precision/scale (%d, %d)", ErrInvalidOperation, col.Name, col.Precision, col.Scale)
+			return "", fmt.Errorf("%w: column %q: invalid decimal precision/scale (%d, %d)", mkit.ErrInvalidOperation, col.Name, col.Precision, col.Scale)
 		}
 		return fmt.Sprintf("NUMERIC(%d, %d)", col.Precision, col.Scale), nil
-	case TypeBool:
+	case mkit.TypeBool:
 		return "BOOLEAN", nil
-	case TypeDateTime:
+	case mkit.TypeDateTime:
 		return "TIMESTAMPTZ", nil
-	case TypeDate:
+	case mkit.TypeDate:
 		return "DATE", nil
-	case TypeBytes:
+	case mkit.TypeBytes:
 		return "BYTEA", nil
-	case TypeUUID:
+	case mkit.TypeUUID:
 		return "UUID", nil
-	case TypeJSON:
+	case mkit.TypeJSON:
 		return "JSONB", nil
-	case TypeEnum:
+	case mkit.TypeEnum:
 		return "TEXT", nil
-	case TypeCustom:
+	case mkit.TypeCustom:
 		raw := strings.TrimSpace(col.RawType)
 		if raw == "" {
-			return "", fmt.Errorf("%w: column %q: custom column requires non-empty raw_type", ErrInvalidOperation, col.Name)
+			return "", fmt.Errorf("%w: column %q: custom column requires non-empty raw_type", mkit.ErrInvalidOperation, col.Name)
 		}
 		return raw, nil
 	default:
-		return "", fmt.Errorf("%w: column %q: unsupported column type %q", ErrInvalidOperation, col.Name, col.Type)
+		return "", fmt.Errorf("%w: column %q: unsupported column type %q", mkit.ErrInvalidOperation, col.Name, col.Type)
 	}
 }
 
-type changelogStep struct {
-	before *Schema
-	after  *Schema
-	op     Operation
-}
-
-// stepChangelog validates and applies every operation in cl starting from prev,
-// capturing before/after schema snapshots for each step.
-func stepChangelog(cl *Changelog, prev *Schema) ([]changelogStep, error) {
-	if cl == nil {
-		return nil, fmt.Errorf("%w: nil changelog", ErrInvalidOperation)
-	}
-	state := cloneSchema(prev)
-	steps := make([]changelogStep, 0, len(cl.Operations))
-	for i, op := range cl.Operations {
-		before := cloneSchema(state)
-		if err := applyOperation(state, i, op); err != nil {
-			return nil, err
-		}
-		steps = append(steps, changelogStep{
-			before: before,
-			after:  cloneSchema(state),
-			op:     op,
-		})
-	}
-	if _, err := sortTablesTopologically(state.Tables); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidOperation, err)
-	}
-	return steps, nil
-}
-
-func (d postgresDialect) RenderUp(cl *Changelog, prev *Schema) ([]string, error) {
-	steps, err := stepChangelog(cl, prev)
+func (d dialect) RenderUp(cl *mkit.Changelog, prev *mkit.Schema) ([]string, error) {
+	steps, err := mkit.StepChangelog(cl, prev)
 	if err != nil {
 		return nil, err
 	}
@@ -148,8 +141,8 @@ func (d postgresDialect) RenderUp(cl *Changelog, prev *Schema) ([]string, error)
 	return stmts, nil
 }
 
-func (d postgresDialect) RenderDown(cl *Changelog, prev *Schema) ([]string, error) {
-	steps, err := stepChangelog(cl, prev)
+func (d dialect) RenderDown(cl *mkit.Changelog, prev *mkit.Schema) ([]string, error) {
+	steps, err := mkit.StepChangelog(cl, prev)
 	if err != nil {
 		return nil, err
 	}
@@ -167,27 +160,27 @@ func (d postgresDialect) RenderDown(cl *Changelog, prev *Schema) ([]string, erro
 
 // ---------- deterministic PostgreSQL constraint names ----------
 
-func pgPKName(table string) string {
+func pkName(table string) string {
 	return "pk_" + table
 }
 
-func pgColUniqueName(table, col string) string {
+func colUniqueName(table, col string) string {
 	return fmt.Sprintf("uq_%s_%s", table, col)
 }
 
-func pgColCheckName(table, col string) string {
+func colCheckName(table, col string) string {
 	return fmt.Sprintf("chk_%s_%s", table, col)
 }
 
-func pgEnumCheckName(table, col string) string {
+func enumCheckName(table, col string) string {
 	return fmt.Sprintf("chk_%s_%s_enum", table, col)
 }
 
-func pgQuoteLiteral(v string) string {
+func quoteLiteral(v string) string {
 	return "'" + strings.ReplaceAll(v, "'", "''") + "'"
 }
 
-func (d postgresDialect) quoteIdentList(idents []string) string {
+func (d dialect) quoteIdentList(idents []string) string {
 	quoted := make([]string, len(idents))
 	for i, id := range idents {
 		quoted[i] = d.QuoteIdent(id)
@@ -195,103 +188,103 @@ func (d postgresDialect) quoteIdentList(idents []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-func (d postgresDialect) enumCheckExpr(colName string, values []string) string {
+func (d dialect) enumCheckExpr(colName string, values []string) string {
 	lits := make([]string, len(values))
 	for i, v := range values {
-		lits[i] = pgQuoteLiteral(v)
+		lits[i] = quoteLiteral(v)
 	}
 	return fmt.Sprintf("%s IN (%s)", d.QuoteIdent(colName), strings.Join(lits, ", "))
 }
 
 // ---------- upward rendering ----------
 
-func (d postgresDialect) renderUpStep(s changelogStep) ([]string, error) {
-	op := s.op
+func (d dialect) renderUpStep(s mkit.Step) ([]string, error) {
+	op := s.Operation
 	switch op.Type {
-	case OpCreateTable:
-		tbl := s.after.Table(op.TableDef.Name)
+	case mkit.OpCreateTable:
+		tbl := s.After.Table(op.TableDef.Name)
 		return d.renderCreateTable(tbl)
 
-	case OpDropTable:
+	case mkit.OpDropTable:
 		return []string{fmt.Sprintf("DROP TABLE %s;", d.QuoteIdent(op.Table))}, nil
 
-	case OpRenameTable:
-		beforeTbl := s.before.Table(op.From)
+	case mkit.OpRenameTable:
+		beforeTbl := s.Before.Table(op.From)
 		return d.renderRenameTableUp(beforeTbl, op.From, op.To), nil
 
-	case OpAddColumn:
-		col := s.after.Table(op.Table).Column(op.Column.Name)
+	case mkit.OpAddColumn:
+		col := s.After.Table(op.Table).Column(op.Column.Name)
 		def, err := d.renderColumnDef(op.Table, col)
 		if err != nil {
 			return nil, err
 		}
 		return []string{fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s;", d.QuoteIdent(op.Table), def)}, nil
 
-	case OpDropColumn:
+	case mkit.OpDropColumn:
 		return []string{fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.ColumnName))}, nil
 
-	case OpRenameColumn:
-		beforeCol := s.before.Table(op.Table).Column(op.From)
+	case mkit.OpRenameColumn:
+		beforeCol := s.Before.Table(op.Table).Column(op.From)
 		return d.renderRenameColumnUp(op.Table, beforeCol, op.From, op.To), nil
 
-	case OpAlterColumn:
-		oldCol := s.before.Table(op.Table).Column(op.Column.Name)
-		newCol := s.after.Table(op.Table).Column(op.Column.Name)
+	case mkit.OpAlterColumn:
+		oldCol := s.Before.Table(op.Table).Column(op.Column.Name)
+		newCol := s.After.Table(op.Table).Column(op.Column.Name)
 		return d.renderAlterColumn(op.Table, oldCol, newCol)
 
-	case OpDropPrimaryKey:
-		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(pgPKName(op.Table)))}, nil
+	case mkit.OpDropPrimaryKey:
+		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(pkName(op.Table)))}, nil
 
-	case OpSetPrimaryKey:
-		tbl := s.after.Table(op.Table)
+	case mkit.OpSetPrimaryKey:
+		tbl := s.After.Table(op.Table)
 		return []string{fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s PRIMARY KEY (%s);",
-			d.QuoteIdent(op.Table), d.QuoteIdent(pgPKName(op.Table)), d.quoteIdentList(tbl.PrimaryKey))}, nil
+			d.QuoteIdent(op.Table), d.QuoteIdent(pkName(op.Table)), d.quoteIdentList(tbl.PrimaryKey))}, nil
 
-	case OpAddUnique:
-		u := findUnique(s.after.Table(op.Table), op.Unique.Name)
+	case mkit.OpAddUnique:
+		u := findUnique(s.After.Table(op.Table), op.Unique.Name)
 		return []string{fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s UNIQUE (%s);",
 			d.QuoteIdent(op.Table), d.QuoteIdent(u.Name), d.quoteIdentList(u.Columns))}, nil
 
-	case OpDropUnique:
+	case mkit.OpDropUnique:
 		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.Name))}, nil
 
-	case OpAddCheck:
-		c := findCheck(s.after.Table(op.Table), op.Check.Name)
+	case mkit.OpAddCheck:
+		c := findCheck(s.After.Table(op.Table), op.Check.Name)
 		return []string{fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s);",
 			d.QuoteIdent(op.Table), d.QuoteIdent(c.Name), c.Expr)}, nil
 
-	case OpDropCheck:
+	case mkit.OpDropCheck:
 		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.Name))}, nil
 
-	case OpAddForeignKey:
-		fk := findForeignKey(s.after.Table(op.Table), op.ForeignKey.Name)
+	case mkit.OpAddForeignKey:
+		fk := findForeignKey(s.After.Table(op.Table), op.ForeignKey.Name)
 		return []string{fmt.Sprintf("ALTER TABLE %s ADD %s;", d.QuoteIdent(op.Table), d.renderFKConstraint(fk))}, nil
 
-	case OpDropForeignKey:
+	case mkit.OpDropForeignKey:
 		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.Name))}, nil
 
-	case OpCreateIndex:
-		ix := findIndex(s.after.Table(op.Table), op.Index.Name)
+	case mkit.OpCreateIndex:
+		ix := findIndex(s.After.Table(op.Table), op.Index.Name)
 		return []string{d.renderCreateIndex(op.Table, ix)}, nil
 
-	case OpDropIndex:
+	case mkit.OpDropIndex:
 		return []string{fmt.Sprintf("DROP INDEX %s;", d.QuoteIdent(op.Name))}, nil
 
 	default:
-		return nil, fmt.Errorf("%w: unsupported operation type %q", ErrInvalidOperation, op.Type)
+		return nil, fmt.Errorf("%w: unsupported operation type %q", mkit.ErrInvalidOperation, op.Type)
 	}
 }
 
 // ---------- downward (inferred rollback) rendering ----------
 
-func (d postgresDialect) renderDownStep(s changelogStep) ([]string, error) {
-	op := s.op
+func (d dialect) renderDownStep(s mkit.Step) ([]string, error) {
+	op := s.Operation
 	switch op.Type {
-	case OpCreateTable:
+	case mkit.OpCreateTable:
 		return []string{fmt.Sprintf("DROP TABLE %s;", d.QuoteIdent(op.TableDef.Name))}, nil
 
-	case OpDropTable:
-		beforeTbl := s.before.Table(op.Table)
+	case mkit.OpDropTable:
+		beforeTbl := s.Before.Table(op.Table)
 		stmts, err := d.renderCreateTable(beforeTbl)
 		if err != nil {
 			return nil, err
@@ -302,15 +295,15 @@ func (d postgresDialect) renderDownStep(s changelogStep) ([]string, error) {
 		}
 		return stmts, nil
 
-	case OpRenameTable:
-		beforeTbl := s.before.Table(op.From)
+	case mkit.OpRenameTable:
+		beforeTbl := s.Before.Table(op.From)
 		return d.renderRenameTableDown(beforeTbl, op.From, op.To), nil
 
-	case OpAddColumn:
+	case mkit.OpAddColumn:
 		return []string{fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.Column.Name))}, nil
 
-	case OpDropColumn:
-		beforeCol := s.before.Table(op.Table).Column(op.ColumnName)
+	case mkit.OpDropColumn:
+		beforeCol := s.Before.Table(op.Table).Column(op.ColumnName)
 		def, err := d.renderColumnDef(op.Table, beforeCol)
 		if err != nil {
 			return nil, err
@@ -319,69 +312,69 @@ func (d postgresDialect) renderDownStep(s changelogStep) ([]string, error) {
 			op.Table, beforeCol.Name, d.QuoteIdent(op.Table), def)
 		return []string{stmt}, nil
 
-	case OpRenameColumn:
-		beforeCol := s.before.Table(op.Table).Column(op.From)
+	case mkit.OpRenameColumn:
+		beforeCol := s.Before.Table(op.Table).Column(op.From)
 		return d.renderRenameColumnDown(op.Table, beforeCol, op.From, op.To), nil
 
-	case OpAlterColumn:
-		beforeCol := s.before.Table(op.Table).Column(op.Column.Name)
-		afterCol := s.after.Table(op.Table).Column(op.Column.Name)
+	case mkit.OpAlterColumn:
+		beforeCol := s.Before.Table(op.Table).Column(op.Column.Name)
+		afterCol := s.After.Table(op.Table).Column(op.Column.Name)
 		return d.renderAlterColumn(op.Table, afterCol, beforeCol)
 
-	case OpDropPrimaryKey:
-		beforeTbl := s.before.Table(op.Table)
+	case mkit.OpDropPrimaryKey:
+		beforeTbl := s.Before.Table(op.Table)
 		return []string{fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s PRIMARY KEY (%s);",
-			d.QuoteIdent(op.Table), d.QuoteIdent(pgPKName(op.Table)), d.quoteIdentList(beforeTbl.PrimaryKey))}, nil
+			d.QuoteIdent(op.Table), d.QuoteIdent(pkName(op.Table)), d.quoteIdentList(beforeTbl.PrimaryKey))}, nil
 
-	case OpSetPrimaryKey:
-		beforeTbl := s.before.Table(op.Table)
+	case mkit.OpSetPrimaryKey:
+		beforeTbl := s.Before.Table(op.Table)
 		stmts := []string{
-			fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(pgPKName(op.Table))),
+			fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(pkName(op.Table))),
 		}
 		if len(beforeTbl.PrimaryKey) > 0 {
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s PRIMARY KEY (%s);",
-				d.QuoteIdent(op.Table), d.QuoteIdent(pgPKName(op.Table)), d.quoteIdentList(beforeTbl.PrimaryKey)))
+				d.QuoteIdent(op.Table), d.QuoteIdent(pkName(op.Table)), d.quoteIdentList(beforeTbl.PrimaryKey)))
 		}
 		return stmts, nil
 
-	case OpAddUnique:
+	case mkit.OpAddUnique:
 		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.Unique.Name))}, nil
 
-	case OpDropUnique:
-		u := findUnique(s.before.Table(op.Table), op.Name)
+	case mkit.OpDropUnique:
+		u := findUnique(s.Before.Table(op.Table), op.Name)
 		return []string{fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s UNIQUE (%s);",
 			d.QuoteIdent(op.Table), d.QuoteIdent(u.Name), d.quoteIdentList(u.Columns))}, nil
 
-	case OpAddCheck:
+	case mkit.OpAddCheck:
 		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.Check.Name))}, nil
 
-	case OpDropCheck:
-		c := findCheck(s.before.Table(op.Table), op.Name)
+	case mkit.OpDropCheck:
+		c := findCheck(s.Before.Table(op.Table), op.Name)
 		return []string{fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s);",
 			d.QuoteIdent(op.Table), d.QuoteIdent(c.Name), c.Expr)}, nil
 
-	case OpAddForeignKey:
+	case mkit.OpAddForeignKey:
 		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.ForeignKey.Name))}, nil
 
-	case OpDropForeignKey:
-		fk := findForeignKey(s.before.Table(op.Table), op.Name)
+	case mkit.OpDropForeignKey:
+		fk := findForeignKey(s.Before.Table(op.Table), op.Name)
 		return []string{fmt.Sprintf("ALTER TABLE %s ADD %s;", d.QuoteIdent(op.Table), d.renderFKConstraint(fk))}, nil
 
-	case OpCreateIndex:
+	case mkit.OpCreateIndex:
 		return []string{fmt.Sprintf("DROP INDEX %s;", d.QuoteIdent(op.Index.Name))}, nil
 
-	case OpDropIndex:
-		ix := findIndex(s.before.Table(op.Table), op.Name)
+	case mkit.OpDropIndex:
+		ix := findIndex(s.Before.Table(op.Table), op.Name)
 		return []string{d.renderCreateIndex(op.Table, ix)}, nil
 
 	default:
-		return nil, fmt.Errorf("%w: unsupported operation type %q", ErrInvalidOperation, op.Type)
+		return nil, fmt.Errorf("%w: unsupported operation type %q", mkit.ErrInvalidOperation, op.Type)
 	}
 }
 
 // ---------- DDL builders ----------
 
-func (d postgresDialect) renderCreateTable(tbl *Table) ([]string, error) {
+func (d dialect) renderCreateTable(tbl *mkit.Table) ([]string, error) {
 	items := make([]string, 0, len(tbl.Columns)+1+len(tbl.Uniques)+len(tbl.Checks)+len(tbl.ForeignKeys))
 	for _, col := range tbl.Columns {
 		def, err := d.renderColumnDef(tbl.Name, col)
@@ -392,7 +385,7 @@ func (d postgresDialect) renderCreateTable(tbl *Table) ([]string, error) {
 	}
 	if len(tbl.PrimaryKey) > 0 {
 		items = append(items, fmt.Sprintf("    CONSTRAINT %s PRIMARY KEY (%s)",
-			d.QuoteIdent(pgPKName(tbl.Name)), d.quoteIdentList(tbl.PrimaryKey)))
+			d.QuoteIdent(pkName(tbl.Name)), d.quoteIdentList(tbl.PrimaryKey)))
 	}
 	for _, u := range tbl.Uniques {
 		items = append(items, fmt.Sprintf("    CONSTRAINT %s UNIQUE (%s)",
@@ -415,9 +408,9 @@ func (d postgresDialect) renderCreateTable(tbl *Table) ([]string, error) {
 	return stmts, nil
 }
 
-func (d postgresDialect) renderColumnDef(tableName string, col *Column) (string, error) {
+func (d dialect) renderColumnDef(tableName string, col *mkit.Column) (string, error) {
 	if col.AutoIncrement && col.Default != "" {
-		return "", fmt.Errorf("%w: table %q, column %q: postgres does not allow both AutoIncrement and Default", ErrInvalidOperation, tableName, col.Name)
+		return "", fmt.Errorf("%w: table %q, column %q: postgres does not allow both AutoIncrement and Default", mkit.ErrInvalidOperation, tableName, col.Name)
 	}
 	typeSQL, err := d.ColumnTypeSQL(col)
 	if err != nil {
@@ -435,21 +428,21 @@ func (d postgresDialect) renderColumnDef(tableName string, col *Column) (string,
 		parts = append(parts, "DEFAULT "+col.Default)
 	}
 	if col.Unique {
-		parts = append(parts, fmt.Sprintf("CONSTRAINT %s UNIQUE", d.QuoteIdent(pgColUniqueName(tableName, col.Name))))
+		parts = append(parts, fmt.Sprintf("CONSTRAINT %s UNIQUE", d.QuoteIdent(colUniqueName(tableName, col.Name))))
 	}
-	if col.Type == TypeEnum {
+	if col.Type == mkit.TypeEnum {
 		parts = append(parts, fmt.Sprintf("CONSTRAINT %s CHECK (%s)",
-			d.QuoteIdent(pgEnumCheckName(tableName, col.Name)),
+			d.QuoteIdent(enumCheckName(tableName, col.Name)),
 			d.enumCheckExpr(col.Name, col.EnumValues)))
 	}
 	if col.Check != "" {
 		parts = append(parts, fmt.Sprintf("CONSTRAINT %s CHECK (%s)",
-			d.QuoteIdent(pgColCheckName(tableName, col.Name)), col.Check))
+			d.QuoteIdent(colCheckName(tableName, col.Name)), col.Check))
 	}
 	return strings.Join(parts, " "), nil
 }
 
-func (d postgresDialect) renderFKConstraint(fk *ForeignKey) string {
+func (d dialect) renderFKConstraint(fk *mkit.ForeignKey) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s (%s)",
 		d.QuoteIdent(fk.Name),
@@ -466,7 +459,7 @@ func (d postgresDialect) renderFKConstraint(fk *ForeignKey) string {
 	return b.String()
 }
 
-func (d postgresDialect) renderCreateIndex(tableName string, ix *Index) string {
+func (d dialect) renderCreateIndex(tableName string, ix *mkit.Index) string {
 	kind := "INDEX"
 	if ix.Unique {
 		kind = "UNIQUE INDEX"
@@ -479,98 +472,98 @@ func (d postgresDialect) renderCreateIndex(tableName string, ix *Index) string {
 	)
 }
 
-func (d postgresDialect) renderRenameTableUp(beforeTbl *Table, from, to string) []string {
+func (d dialect) renderRenameTableUp(beforeTbl *mkit.Table, from, to string) []string {
 	stmts := []string{
 		fmt.Sprintf("ALTER TABLE %s RENAME TO %s;", d.QuoteIdent(from), d.QuoteIdent(to)),
 	}
 	if len(beforeTbl.PrimaryKey) > 0 {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-			d.QuoteIdent(to), d.QuoteIdent(pgPKName(from)), d.QuoteIdent(pgPKName(to))))
+			d.QuoteIdent(to), d.QuoteIdent(pkName(from)), d.QuoteIdent(pkName(to))))
 	}
 	for _, col := range beforeTbl.Columns {
 		if col.Unique {
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-				d.QuoteIdent(to), d.QuoteIdent(pgColUniqueName(from, col.Name)), d.QuoteIdent(pgColUniqueName(to, col.Name))))
+				d.QuoteIdent(to), d.QuoteIdent(colUniqueName(from, col.Name)), d.QuoteIdent(colUniqueName(to, col.Name))))
 		}
-		if col.Type == TypeEnum {
+		if col.Type == mkit.TypeEnum {
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-				d.QuoteIdent(to), d.QuoteIdent(pgEnumCheckName(from, col.Name)), d.QuoteIdent(pgEnumCheckName(to, col.Name))))
+				d.QuoteIdent(to), d.QuoteIdent(enumCheckName(from, col.Name)), d.QuoteIdent(enumCheckName(to, col.Name))))
 		}
 		if col.Check != "" {
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-				d.QuoteIdent(to), d.QuoteIdent(pgColCheckName(from, col.Name)), d.QuoteIdent(pgColCheckName(to, col.Name))))
+				d.QuoteIdent(to), d.QuoteIdent(colCheckName(from, col.Name)), d.QuoteIdent(colCheckName(to, col.Name))))
 		}
 	}
 	return stmts
 }
 
-func (d postgresDialect) renderRenameTableDown(beforeTbl *Table, from, to string) []string {
+func (d dialect) renderRenameTableDown(beforeTbl *mkit.Table, from, to string) []string {
 	var stmts []string
 	for i := len(beforeTbl.Columns) - 1; i >= 0; i-- {
 		col := beforeTbl.Columns[i]
 		if col.Check != "" {
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-				d.QuoteIdent(to), d.QuoteIdent(pgColCheckName(to, col.Name)), d.QuoteIdent(pgColCheckName(from, col.Name))))
+				d.QuoteIdent(to), d.QuoteIdent(colCheckName(to, col.Name)), d.QuoteIdent(colCheckName(from, col.Name))))
 		}
-		if col.Type == TypeEnum {
+		if col.Type == mkit.TypeEnum {
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-				d.QuoteIdent(to), d.QuoteIdent(pgEnumCheckName(to, col.Name)), d.QuoteIdent(pgEnumCheckName(from, col.Name))))
+				d.QuoteIdent(to), d.QuoteIdent(enumCheckName(to, col.Name)), d.QuoteIdent(enumCheckName(from, col.Name))))
 		}
 		if col.Unique {
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-				d.QuoteIdent(to), d.QuoteIdent(pgColUniqueName(to, col.Name)), d.QuoteIdent(pgColUniqueName(from, col.Name))))
+				d.QuoteIdent(to), d.QuoteIdent(colUniqueName(to, col.Name)), d.QuoteIdent(colUniqueName(from, col.Name))))
 		}
 	}
 	if len(beforeTbl.PrimaryKey) > 0 {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-			d.QuoteIdent(to), d.QuoteIdent(pgPKName(to)), d.QuoteIdent(pgPKName(from))))
+			d.QuoteIdent(to), d.QuoteIdent(pkName(to)), d.QuoteIdent(pkName(from))))
 	}
 	stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME TO %s;", d.QuoteIdent(to), d.QuoteIdent(from)))
 	return stmts
 }
 
-func (d postgresDialect) renderRenameColumnUp(tableName string, beforeCol *Column, from, to string) []string {
+func (d dialect) renderRenameColumnUp(tableName string, beforeCol *mkit.Column, from, to string) []string {
 	stmts := []string{
 		fmt.Sprintf("ALTER TABLE %s RENAME COLUMN %s TO %s;",
 			d.QuoteIdent(tableName), d.QuoteIdent(from), d.QuoteIdent(to)),
 	}
 	if beforeCol.Unique {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-			d.QuoteIdent(tableName), d.QuoteIdent(pgColUniqueName(tableName, from)), d.QuoteIdent(pgColUniqueName(tableName, to))))
+			d.QuoteIdent(tableName), d.QuoteIdent(colUniqueName(tableName, from)), d.QuoteIdent(colUniqueName(tableName, to))))
 	}
-	if beforeCol.Type == TypeEnum {
+	if beforeCol.Type == mkit.TypeEnum {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-			d.QuoteIdent(tableName), d.QuoteIdent(pgEnumCheckName(tableName, from)), d.QuoteIdent(pgEnumCheckName(tableName, to))))
+			d.QuoteIdent(tableName), d.QuoteIdent(enumCheckName(tableName, from)), d.QuoteIdent(enumCheckName(tableName, to))))
 	}
 	if beforeCol.Check != "" {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-			d.QuoteIdent(tableName), d.QuoteIdent(pgColCheckName(tableName, from)), d.QuoteIdent(pgColCheckName(tableName, to))))
+			d.QuoteIdent(tableName), d.QuoteIdent(colCheckName(tableName, from)), d.QuoteIdent(colCheckName(tableName, to))))
 	}
 	return stmts
 }
 
-func (d postgresDialect) renderRenameColumnDown(tableName string, beforeCol *Column, from, to string) []string {
+func (d dialect) renderRenameColumnDown(tableName string, beforeCol *mkit.Column, from, to string) []string {
 	var stmts []string
 	if beforeCol.Check != "" {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-			d.QuoteIdent(tableName), d.QuoteIdent(pgColCheckName(tableName, to)), d.QuoteIdent(pgColCheckName(tableName, from))))
+			d.QuoteIdent(tableName), d.QuoteIdent(colCheckName(tableName, to)), d.QuoteIdent(colCheckName(tableName, from))))
 	}
-	if beforeCol.Type == TypeEnum {
+	if beforeCol.Type == mkit.TypeEnum {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-			d.QuoteIdent(tableName), d.QuoteIdent(pgEnumCheckName(tableName, to)), d.QuoteIdent(pgEnumCheckName(tableName, from))))
+			d.QuoteIdent(tableName), d.QuoteIdent(enumCheckName(tableName, to)), d.QuoteIdent(enumCheckName(tableName, from))))
 	}
 	if beforeCol.Unique {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-			d.QuoteIdent(tableName), d.QuoteIdent(pgColUniqueName(tableName, to)), d.QuoteIdent(pgColUniqueName(tableName, from))))
+			d.QuoteIdent(tableName), d.QuoteIdent(colUniqueName(tableName, to)), d.QuoteIdent(colUniqueName(tableName, from))))
 	}
 	stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME COLUMN %s TO %s;",
 		d.QuoteIdent(tableName), d.QuoteIdent(to), d.QuoteIdent(from)))
 	return stmts
 }
 
-func (d postgresDialect) renderAlterColumn(tableName string, oldCol, newCol *Column) ([]string, error) {
+func (d dialect) renderAlterColumn(tableName string, oldCol, newCol *mkit.Column) ([]string, error) {
 	if newCol.AutoIncrement && newCol.Default != "" {
-		return nil, fmt.Errorf("%w: table %q, column %q: postgres does not allow both AutoIncrement and Default", ErrInvalidOperation, tableName, newCol.Name)
+		return nil, fmt.Errorf("%w: table %q, column %q: postgres does not allow both AutoIncrement and Default", mkit.ErrInvalidOperation, tableName, newCol.Name)
 	}
 
 	oldTypeSQL, err := d.ColumnTypeSQL(oldCol)
@@ -587,8 +580,8 @@ func (d postgresDialect) renderAlterColumn(tableName string, oldCol, newCol *Col
 
 	typeChanged := oldTypeSQL != newTypeSQL
 	baseTypeChanged := oldCol.Type != newCol.Type
-	oldHasEnum := oldCol.Type == TypeEnum
-	newHasEnum := newCol.Type == TypeEnum
+	oldHasEnum := oldCol.Type == mkit.TypeEnum
+	newHasEnum := newCol.Type == mkit.TypeEnum
 	enumChanged := oldHasEnum != newHasEnum || !slices.Equal(oldCol.EnumValues, newCol.EnumValues)
 	checkChanged := oldCol.Check != newCol.Check || typeChanged
 
@@ -609,15 +602,15 @@ func (d postgresDialect) renderAlterColumn(tableName string, oldCol, newCol *Col
 
 	// 3. Drop old enum / check constraints before type change or update.
 	if oldHasEnum && (enumChanged || typeChanged) {
-		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", tblQ, d.QuoteIdent(pgEnumCheckName(tableName, oldCol.Name))))
+		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", tblQ, d.QuoteIdent(enumCheckName(tableName, oldCol.Name))))
 	}
 	if oldCol.Check != "" && checkChanged {
-		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", tblQ, d.QuoteIdent(pgColCheckName(tableName, oldCol.Name))))
+		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", tblQ, d.QuoteIdent(colCheckName(tableName, oldCol.Name))))
 	}
 
 	// 4. Drop removed single-column UNIQUE constraint.
 	if oldCol.Unique && !newCol.Unique {
-		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", tblQ, d.QuoteIdent(pgColUniqueName(tableName, oldCol.Name))))
+		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", tblQ, d.QuoteIdent(colUniqueName(tableName, oldCol.Name))))
 	}
 
 	// 5. Alter column data type.
@@ -652,15 +645,15 @@ func (d postgresDialect) renderAlterColumn(tableName string, oldCol, newCol *Col
 	// 9. Add new/updated single-column UNIQUE, enum CHECK, and column CHECK constraints.
 	if !oldCol.Unique && newCol.Unique {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s UNIQUE (%s);",
-			tblQ, d.QuoteIdent(pgColUniqueName(tableName, newCol.Name)), colQ))
+			tblQ, d.QuoteIdent(colUniqueName(tableName, newCol.Name)), colQ))
 	}
 	if newHasEnum && (enumChanged || typeChanged) {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s);",
-			tblQ, d.QuoteIdent(pgEnumCheckName(tableName, newCol.Name)), d.enumCheckExpr(newCol.Name, newCol.EnumValues)))
+			tblQ, d.QuoteIdent(enumCheckName(tableName, newCol.Name)), d.enumCheckExpr(newCol.Name, newCol.EnumValues)))
 	}
 	if newCol.Check != "" && checkChanged {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s);",
-			tblQ, d.QuoteIdent(pgColCheckName(tableName, newCol.Name)), newCol.Check))
+			tblQ, d.QuoteIdent(colCheckName(tableName, newCol.Name)), newCol.Check))
 	}
 
 	return stmts, nil
@@ -668,7 +661,7 @@ func (d postgresDialect) renderAlterColumn(tableName string, oldCol, newCol *Col
 
 // ---------- lookup helpers ----------
 
-func findUnique(tbl *Table, name string) *UniqueConstraint {
+func findUnique(tbl *mkit.Table, name string) *mkit.UniqueConstraint {
 	for _, u := range tbl.Uniques {
 		if u.Name == name {
 			return u
@@ -677,7 +670,7 @@ func findUnique(tbl *Table, name string) *UniqueConstraint {
 	return nil
 }
 
-func findCheck(tbl *Table, name string) *CheckConstraint {
+func findCheck(tbl *mkit.Table, name string) *mkit.CheckConstraint {
 	for _, c := range tbl.Checks {
 		if c.Name == name {
 			return c
@@ -686,7 +679,7 @@ func findCheck(tbl *Table, name string) *CheckConstraint {
 	return nil
 }
 
-func findForeignKey(tbl *Table, name string) *ForeignKey {
+func findForeignKey(tbl *mkit.Table, name string) *mkit.ForeignKey {
 	for _, fk := range tbl.ForeignKeys {
 		if fk.Name == name {
 			return fk
@@ -695,7 +688,7 @@ func findForeignKey(tbl *Table, name string) *ForeignKey {
 	return nil
 }
 
-func findIndex(tbl *Table, name string) *Index {
+func findIndex(tbl *mkit.Table, name string) *mkit.Index {
 	for _, ix := range tbl.Indexes {
 		if ix.Name == name {
 			return ix

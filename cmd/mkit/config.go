@@ -13,22 +13,26 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const defaultConfigFilename = "mkit.yml"
+const defaultConfigFilename = "mkit.config.yml"
 
-// Config holds project-level defaults loaded from mkit.yml (overridable by CLI flags).
+// Config holds project-level defaults loaded from mkit.config.yml (overridable by CLI flags).
 type Config struct {
-	Dialect       string   `yaml:"dialect"`
+	Dialect       string   `yaml:"dialect,omitempty"`
+	DialectImport string   `yaml:"dialect_import,omitempty"`
 	MigrationsDir string   `yaml:"migrations_dir"`
 	Numbering     string   `yaml:"numbering"`
 	Packages      []string `yaml:"packages"`
+	Driver        string   `yaml:"driver,omitempty"`
+	DriverImport  string   `yaml:"driver_import,omitempty"`
+	DSNEnv        string   `yaml:"dsn_env,omitempty"`
+	TableName     string   `yaml:"table_name,omitempty"`
 }
 
 func defaultConfig() *Config {
 	return &Config{
-		Dialect:       "postgres",
 		MigrationsDir: mkit.DefaultMigrationsDir,
 		Numbering:     string(mkit.NumberingSequential),
-		Packages:      []string{"./..."},
+		Packages:      []string{"."},
 	}
 }
 
@@ -57,17 +61,32 @@ func loadConfig(workDir, cfgPath string, explicit bool) (*Config, error) {
 		return nil, fmt.Errorf("parse config %q: %w", cfgPath, err)
 	}
 
-	if strings.TrimSpace(parsed.Dialect) != "" {
-		cfg.Dialect = strings.TrimSpace(parsed.Dialect)
+	if v := strings.TrimSpace(parsed.Dialect); v != "" {
+		cfg.Dialect = v
 	}
-	if strings.TrimSpace(parsed.MigrationsDir) != "" {
-		cfg.MigrationsDir = strings.TrimSpace(parsed.MigrationsDir)
+	if v := strings.TrimSpace(parsed.DialectImport); v != "" {
+		cfg.DialectImport = v
 	}
-	if strings.TrimSpace(parsed.Numbering) != "" {
-		cfg.Numbering = strings.TrimSpace(parsed.Numbering)
+	if v := strings.TrimSpace(parsed.MigrationsDir); v != "" {
+		cfg.MigrationsDir = v
+	}
+	if v := strings.TrimSpace(parsed.Numbering); v != "" {
+		cfg.Numbering = v
 	}
 	if len(parsed.Packages) > 0 {
 		cfg.Packages = parsed.Packages
+	}
+	if v := strings.TrimSpace(parsed.Driver); v != "" {
+		cfg.Driver = v
+	}
+	if v := strings.TrimSpace(parsed.DriverImport); v != "" {
+		cfg.DriverImport = v
+	}
+	if v := strings.TrimSpace(parsed.DSNEnv); v != "" {
+		cfg.DSNEnv = v
+	}
+	if v := strings.TrimSpace(parsed.TableName); v != "" {
+		cfg.TableName = v
 	}
 	return cfg, nil
 }

@@ -57,7 +57,7 @@ func TestStore_LoadChangelogsOrderingAndErrors(t *testing.T) {
 		"0002_second.yaml": {Data: []byte(clYAML)},
 		"0001_first.yml":  {Data: []byte(clYAML)},
 		"README.md":       {Data: []byte("ignored")},
-		"mkit.yml":        {Data: []byte("ignored")},
+		"mkit.config.yml": {Data: []byte("ignored")},
 		"notes.yml":       {Data: []byte("ignored — no numeric prefix")},
 		"subdir/0003.yml": {Data: []byte(clYAML)},
 	}

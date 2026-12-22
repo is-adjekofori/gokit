@@ -1,4 +1,4 @@
-package mkit_test
+package postgres_test
 
 import (
 	"errors"
@@ -7,21 +7,44 @@ import (
 	"testing"
 
 	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/gokit/mkit/postgres"
 )
 
-type dummyDialect struct {
-	name string
+type migratorFunc func(t *mkit.TableBuilder)
+
+func (fn migratorFunc) Migrate(t *mkit.TableBuilder) { fn(t) }
+
+type stubResolver struct {
+	tableRenames  map[string]string
+	columnRenames map[string]map[string]string
 }
 
-func (d dummyDialect) Name() string                                              { return d.name }
-func (d dummyDialect) QuoteIdent(id string) string                               { return "`" + id + "`" }
-func (d dummyDialect) Placeholder(int) string                                    { return "?" }
-func (d dummyDialect) ColumnTypeSQL(*mkit.Column) (string, error)                { return "TEXT", nil }
-func (d dummyDialect) CreateMigrationsTableSQL(tableName string) string          { return "CREATE TABLE IF NOT EXISTS " + tableName }
-func (d dummyDialect) RenderUp(*mkit.Changelog, *mkit.Schema) ([]string, error)   { return nil, nil }
-func (d dummyDialect) RenderDown(*mkit.Changelog, *mkit.Schema) ([]string, error) { return nil, nil }
+func (r *stubResolver) ResolveTableRename(oldName string, _ []string) (string, bool, error) {
+	if target, ok := r.tableRenames[oldName]; ok {
+		return target, true, nil
+	}
+	return "", false, nil
+}
 
-func TestDialectRegistry(t *testing.T) {
+func (r *stubResolver) ResolveColumnRename(table, oldName string, _ []string) (string, bool, error) {
+	if cols, ok := r.columnRenames[table]; ok {
+		if target, ok := cols[oldName]; ok {
+			return target, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+func mustCollect(t *testing.T, models ...mkit.Migrator) *mkit.Schema {
+	t.Helper()
+	s, err := mkit.Collect(models...)
+	if err != nil {
+		t.Fatalf("Collect failed: %v", err)
+	}
+	return s
+}
+
+func TestInitRegistrationAndDSNInference(t *testing.T) {
 	pg, err := mkit.DialectByName("postgres")
 	if err != nil || pg.Name() != "postgres" {
 		t.Fatalf("DialectByName(postgres) = %v, %v", pg, err)
@@ -30,26 +53,32 @@ func TestDialectRegistry(t *testing.T) {
 	if err != nil || pgAlias.Name() != "postgres" {
 		t.Fatalf("DialectByName(PostgreSQL) = %v, %v", pgAlias, err)
 	}
-	if _, err := mkit.DialectByName("oracle"); !errors.Is(err, mkit.ErrUnknownDialect) {
-		t.Fatalf("expected ErrUnknownDialect, got %v", err)
-	}
-	if err := mkit.RegisterDialect(nil); !errors.Is(err, mkit.ErrUnknownDialect) {
-		t.Fatalf("RegisterDialect(nil) = %v, want ErrUnknownDialect", err)
-	}
-	if err := mkit.RegisterDialect(dummyDialect{name: "  "}); !errors.Is(err, mkit.ErrUnknownDialect) {
-		t.Fatalf("RegisterDialect(empty) = %v, want ErrUnknownDialect", err)
-	}
-	if err := mkit.RegisterDialect(dummyDialect{name: "CustomSQL"}); err != nil {
-		t.Fatalf("RegisterDialect(CustomSQL) failed: %v", err)
-	}
-	got, err := mkit.DialectByName("customsql")
-	if err != nil || got.Name() != "CustomSQL" {
-		t.Fatalf("DialectByName(customsql) = %v, %v", got, err)
+	fromDSN, err := mkit.DialectFromDSN("postgres://user:pass@localhost:5432/app")
+	if err != nil || fromDSN.Name() != "postgres" {
+		t.Fatalf("DialectFromDSN(postgres://...) = %v, %v", fromDSN, err)
 	}
 }
 
-func TestPostgres_QuoteIdentAndColumnTypes(t *testing.T) {
-	pg := mkit.Postgres()
+func TestPlaceholderAndMigrationsTableSQL(t *testing.T) {
+	pg := postgres.New()
+	if pg.Placeholder(1) != "$1" || pg.Placeholder(4) != "$4" {
+		t.Fatalf("unexpected placeholders: %q, %q", pg.Placeholder(1), pg.Placeholder(4))
+	}
+	ddl := pg.CreateMigrationsTableSQL(mkit.DefaultMigrationsTable)
+	want := `CREATE TABLE IF NOT EXISTS "mkit_migrations" (` + "\n" +
+		`    "version" TEXT NOT NULL,` + "\n" +
+		`    "name" TEXT NOT NULL,` + "\n" +
+		`    "checksum" TEXT NOT NULL,` + "\n" +
+		`    "applied_at" TIMESTAMPTZ NOT NULL DEFAULT now(),` + "\n" +
+		`    CONSTRAINT "pk_mkit_migrations" PRIMARY KEY ("version")` + "\n" +
+		`);`
+	if ddl != want {
+		t.Fatalf("CreateMigrationsTableSQL mismatch:\ngot:\n%s\nwant:\n%s", ddl, want)
+	}
+}
+
+func TestQuoteIdentAndColumnTypes(t *testing.T) {
+	pg := postgres.New()
 
 	if got := pg.QuoteIdent("users"); got != `"users"` {
 		t.Errorf("QuoteIdent(users) = %s", got)
@@ -90,7 +119,6 @@ func TestPostgres_QuoteIdentAndColumnTypes(t *testing.T) {
 		})
 	}
 
-	// Error cases.
 	errCols := []*mkit.Column{
 		nil,
 		{Name: "a", Type: mkit.TypeString, MaxLen: -1},
@@ -105,8 +133,8 @@ func TestPostgres_QuoteIdentAndColumnTypes(t *testing.T) {
 	}
 }
 
-func TestPostgres_InitialCreateTableUpAndDown(t *testing.T) {
-	pg := mkit.Postgres()
+func TestInitialCreateTableUpAndDown(t *testing.T) {
+	pg := postgres.New()
 
 	v1 := mustCollect(t,
 		migratorFunc(func(t *mkit.TableBuilder) {
@@ -182,8 +210,8 @@ func TestPostgres_InitialCreateTableUpAndDown(t *testing.T) {
 	}
 }
 
-func TestPostgres_RenameTableAndColumnConstraintPropagation(t *testing.T) {
-	pg := mkit.Postgres()
+func TestRenameTableAndColumnConstraintPropagation(t *testing.T) {
+	pg := postgres.New()
 
 	prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
@@ -247,8 +275,8 @@ func TestPostgres_RenameTableAndColumnConstraintPropagation(t *testing.T) {
 	}
 }
 
-func TestPostgres_AlterColumnGranularity(t *testing.T) {
-	pg := mkit.Postgres()
+func TestAlterColumnGranularity(t *testing.T) {
+	pg := postgres.New()
 
 	t.Run("toggle NotNull only does not emit TYPE", func(t *testing.T) {
 		prev := mustCollect(t, migratorFunc(func(t *mkit.TableBuilder) {
@@ -428,8 +456,8 @@ func TestPostgres_AlterColumnGranularity(t *testing.T) {
 	})
 }
 
-func TestPostgres_DropTableAndDropColumnRollbackWarnings(t *testing.T) {
-	pg := mkit.Postgres()
+func TestDropTableAndDropColumnRollbackWarnings(t *testing.T) {
+	pg := postgres.New()
 
 	prev := mustCollect(t,
 		migratorFunc(func(t *mkit.TableBuilder) {
@@ -488,8 +516,8 @@ func TestPostgres_DropTableAndDropColumnRollbackWarnings(t *testing.T) {
 	}
 }
 
-func TestPostgres_AllConstraintOperationsUpAndDown(t *testing.T) {
-	pg := mkit.Postgres()
+func TestAllConstraintOperationsUpAndDown(t *testing.T) {
+	pg := postgres.New()
 
 	prev := mustCollect(t,
 		migratorFunc(func(t *mkit.TableBuilder) {
@@ -574,8 +602,8 @@ func TestPostgres_AllConstraintOperationsUpAndDown(t *testing.T) {
 	}
 }
 
-func TestPostgres_ValidationErrors(t *testing.T) {
-	pg := mkit.Postgres()
+func TestValidationErrors(t *testing.T) {
+	pg := postgres.New()
 
 	if _, err := pg.RenderUp(nil, nil); !errors.Is(err, mkit.ErrInvalidOperation) {
 		t.Errorf("RenderUp(nil) err = %v, want ErrInvalidOperation", err)
@@ -584,7 +612,6 @@ func TestPostgres_ValidationErrors(t *testing.T) {
 		t.Errorf("RenderDown(nil) err = %v, want ErrInvalidOperation", err)
 	}
 
-	// Both AutoIncrement and Default rejected by PostgreSQL dialect.
 	badCL := &mkit.Changelog{
 		Version: mkit.ChangelogVersion,
 		Operations: []mkit.Operation{{

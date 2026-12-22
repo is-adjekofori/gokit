@@ -43,7 +43,7 @@ type goListPackage struct {
 
 func discoverModels(workDir string, patterns []string) (*DiscoverResult, error) {
 	if len(patterns) == 0 {
-		patterns = []string{"./..."}
+		patterns = []string{"."}
 	}
 
 	modDir, err := findModuleDir(workDir)

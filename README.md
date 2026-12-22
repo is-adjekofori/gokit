@@ -28,7 +28,7 @@ Import only the kits you need—each kit lives in its own package under `github.
 | [`hkit`](./hkit) | HTTP JSON helpers        | Strict JSON request decoding (`ReadJSON`), JSON responses (`WriteJSON`), and automatic `ekit.DomainError` → HTTP status mapping    |
 | [`lkit`](./lkit)       | Structured logging        | Thin `log/slog` wrapper with a swappable `Logger` interface and context-aware fields (`WithFields`)                                     |
 | [`mailkit`](./mailkit) | Email delivery            | `Mailer` interface with SMTP (`NewSMTPMailer`) and development log (`NewLogMailer`) mailers plus Go HTML/text templates                 |
-| [`mkit`](./mkit)       | Declarative migrations    | Fluent `Migrator` schema API, editable YAML changelogs, on-the-fly PostgreSQL `Runner` (`Up`/`Down`/`Status`), and `cmd/mkit` CLI       |
+| [`mkit`](./mkit)       | Declarative migrations    | Fluent `Migrator` schema API, editable YAML changelogs, vendor dialect subpackages ([`mkit/postgres`](./mkit/postgres)), on-the-fly `Runner`, and `cmd/mkit` CLI |
 | [`rkit`](./rkit)       | SQL repository utilities  | Generic `sqlx` CRUD helpers, composable SQL `Filter` builder, joins, and optional cache integration via `ckit`                          |
 | [`skit`](./skit) | Environment settings     | Typed environment variable getters (`GetStr`, `GetInt`, `GetBool`, `GetDuration`, `GetList`) with fallback defaults                |
 | [`vkit`](./vkit) | Input validation         | Collects validation errors across `fkit` fields and produces a structured `ekit` bad-data error                                    |

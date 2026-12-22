@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
 	"text/template"
 )
 
@@ -18,6 +19,18 @@ type harnessOptions struct {
 	Numbering     string
 	DryRun        bool
 	NoPrompt      bool
+}
+
+type dbHarnessOptions struct {
+	Action        string // "up", "down", or "status"
+	MigrationsDir string
+	DialectName   string
+	DialectImport string
+	DriverName    string
+	DriverImport  string
+	TableName     string
+	Steps         int
+	DSN           string // passed strictly via MKIT_DSN env var, never written to disk
 }
 
 type harnessImport struct {
@@ -114,7 +127,157 @@ func main() {
 }
 `
 
-var harnessTmpl = template.Must(template.New("harness").Parse(harnessTemplateSrc))
+const dbHarnessTemplateSrc = `// Code generated temporarily by cmd/mkit. DO NOT EDIT.
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"text/tabwriter"
+	"time"
+
+	"github.com/is-adjekofori/gokit/mkit"
+{{- if .DialectImport }}
+	_ {{ printf "%q" .DialectImport }}
+{{- end }}
+	_ {{ printf "%q" .DriverImport }}
+)
+
+func main() {
+	dsn := os.Getenv("MKIT_DSN")
+	if dsn == "" {
+		fmt.Fprintln(os.Stderr, "mkit: MKIT_DSN environment variable is empty")
+		os.Exit(1)
+	}
+
+	dialect, err := mkit.DialectByName({{ printf "%q" .DialectName }})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mkit: %v\n", err)
+		os.Exit(1)
+	}
+
+	db, err := sql.Open({{ printf "%q" .DriverName }}, dsn)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mkit: open database: %v\n", err)
+		os.Exit(1)
+	}
+	defer func() { _ = db.Close() }()
+
+	pingCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := db.PingContext(pingCtx); err != nil {
+		cancel()
+		fmt.Fprintf(os.Stderr, "mkit: ping database: %v\n", err)
+		os.Exit(1)
+	}
+	cancel()
+
+	runner, err := mkit.NewRunner(mkit.RunnerConfig{
+		DB:        db,
+		FS:        os.DirFS({{ printf "%q" .MigrationsDir }}),
+		Dialect:   dialect,
+		TableName: {{ printf "%q" .TableName }},
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mkit: %v\n", err)
+		os.Exit(1)
+	}
+
+	ctx := context.Background()
+	switch {{ printf "%q" .Action }} {
+	case "up":
+		var applied []mkit.AppliedMigration
+		if {{ .Steps }} > 0 {
+			applied, err = runner.UpN(ctx, {{ .Steps }})
+		} else {
+			applied, err = runner.Up(ctx)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mkit up: %v\n", err)
+			os.Exit(1)
+		}
+		if len(applied) == 0 {
+			fmt.Println("Database is already up to date.")
+			return
+		}
+		for _, m := range applied {
+			fmt.Printf("Applied %s_%s (%d statements)\n", m.Version, m.Name, len(m.Statements))
+		}
+
+	case "down":
+		rolled, err := runner.Down(ctx, {{ .Steps }})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mkit down: %v\n", err)
+			os.Exit(1)
+		}
+		if len(rolled) == 0 {
+			fmt.Println("No applied migrations to roll back.")
+			return
+		}
+		for _, m := range rolled {
+			fmt.Printf("Rolled back %s_%s (%d statements)\n", m.Version, m.Name, len(m.Statements))
+		}
+
+	case "status":
+		statuses, err := runner.Status(ctx)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mkit status: %v\n", err)
+			os.Exit(1)
+		}
+		if len(statuses) == 0 {
+			fmt.Println("No migrations found.")
+			return
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "VERSION\tNAME\tSTATE\tAPPLIED AT")
+		for _, st := range statuses {
+			appliedAt := "-"
+			if st.AppliedAt != nil && !st.AppliedAt.IsZero() {
+				appliedAt = st.AppliedAt.UTC().Format(time.RFC3339)
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", st.Version, st.Name, st.State, appliedAt)
+		}
+		_ = tw.Flush()
+	}
+}
+`
+
+var (
+	harnessTmpl   = template.Must(template.New("harness").Parse(harnessTemplateSrc))
+	dbHarnessTmpl = template.Must(template.New("db_harness").Parse(dbHarnessTemplateSrc))
+)
+
+var builtInDialectImports = map[string]string{
+	"postgres":   "github.com/is-adjekofori/gokit/mkit/postgres",
+	"postgresql": "github.com/is-adjekofori/gokit/mkit/postgres",
+}
+
+var knownDriverNames = map[string]string{
+	"github.com/jackc/pgx/v5/stdlib": "pgx",
+	"github.com/jackc/pgx/v4/stdlib": "pgx",
+	"github.com/lib/pq":              "postgres",
+	"github.com/mattn/go-sqlite3":    "sqlite3",
+	"modernc.org/sqlite":             "sqlite",
+	"github.com/go-sql-driver/mysql": "mysql",
+}
+
+func resolveDialectImport(dialectName, explicitImport string) string {
+	if trimmed := strings.TrimSpace(explicitImport); trimmed != "" {
+		return trimmed
+	}
+	return builtInDialectImports[strings.ToLower(strings.TrimSpace(dialectName))]
+}
+
+func inferDriverName(explicitDriver, driverImport string) (string, error) {
+	if d := strings.TrimSpace(explicitDriver); d != "" {
+		return d, nil
+	}
+	if name, ok := knownDriverNames[strings.TrimSpace(driverImport)]; ok {
+		return name, nil
+	}
+	return "", fmt.Errorf("driver name is required for %q (pass --driver or set driver in mkit.config.yml)", driverImport)
+}
 
 func runHarness(workDir string, disc *DiscoverResult, opts harnessOptions, stdin io.Reader, stdout, stderr io.Writer) error {
 	src, err := renderHarnessSource(disc.Models, opts)
@@ -142,6 +305,34 @@ func runHarness(workDir string, disc *DiscoverResult, opts harnessOptions, stdin
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("run discovered models: %w", err)
+	}
+	return nil
+}
+
+func runDBHarness(workDir, moduleDir string, opts dbHarnessOptions, stdout, stderr io.Writer) error {
+	var buf bytes.Buffer
+	if err := dbHarnessTmpl.Execute(&buf, opts); err != nil {
+		return fmt.Errorf("render db runner template: %w", err)
+	}
+
+	tmpDir, err := os.MkdirTemp(moduleDir, ".mkit-db-*")
+	if err != nil {
+		return fmt.Errorf("create temp db runner dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	mainFile := filepath.Join(tmpDir, "main.go")
+	if err := os.WriteFile(mainFile, buf.Bytes(), 0o600); err != nil {
+		return fmt.Errorf("write temp db runner: %w", err)
+	}
+
+	cmd := exec.Command("go", "run", mainFile)
+	cmd.Dir = workDir
+	cmd.Env = append(os.Environ(), "MKIT_DSN="+opts.DSN)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("run database migration command %q: %w", opts.Action, err)
 	}
 	return nil
 }

@@ -22,7 +22,8 @@ type RunnerConfig struct {
 	DB *sql.DB
 	// FS provides the numbered YAML changelog files (for example, os.DirFS or an embed.FS).
 	FS fs.FS
-	// Dialect renders upward and inferred downward SQL. Defaults to [Postgres].
+	// Dialect renders upward and inferred downward SQL (required; for example,
+	// postgres.New() from github.com/is-adjekofori/gokit/mkit/postgres).
 	Dialect Dialect
 	// TableName overrides the version-tracking table name. Defaults to [DefaultMigrationsTable].
 	TableName string
@@ -81,9 +82,8 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	if cfg.FS == nil {
 		return nil, errors.New("mkit: nil changelog filesystem")
 	}
-	dialect := cfg.Dialect
-	if dialect == nil {
-		dialect = Postgres()
+	if cfg.Dialect == nil {
+		return nil, errors.New("mkit: nil dialect (pass an explicit Dialect such as postgres.New())")
 	}
 	tableName := strings.TrimSpace(cfg.TableName)
 	if tableName == "" {
@@ -92,7 +92,7 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	return &Runner{
 		db:        cfg.DB,
 		fsys:      cfg.FS,
-		dialect:   dialect,
+		dialect:   cfg.Dialect,
 		tableName: tableName,
 	}, nil
 }
@@ -120,7 +120,7 @@ func (r *Runner) up(ctx context.Context, limit int) ([]AppliedMigration, error) 
 
 	// Reconstruct the schema state after all currently-applied migrations.
 	schema := &Schema{Version: SchemaVersion}
-	for i := 0; i < appliedCount; i++ {
+	for i := range appliedCount {
 		schema, err = Apply(schema, files[i].Changelog)
 		if err != nil {
 			return nil, fmt.Errorf("mkit: replay applied version %q (%s): %w", files[i].Version, files[i].Name, err)
@@ -182,7 +182,7 @@ func (r *Runner) Down(ctx context.Context, steps int) ([]AppliedMigration, error
 	// Replay applied migrations while capturing the schema state before each step.
 	prevSchemas := make([]*Schema, appliedCount)
 	schema := &Schema{Version: SchemaVersion}
-	for i := 0; i < appliedCount; i++ {
+	for i := range appliedCount {
 		prevSchemas[i] = cloneSchema(schema)
 		schema, err = Apply(schema, files[i].Changelog)
 		if err != nil {

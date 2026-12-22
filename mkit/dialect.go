@@ -9,9 +9,10 @@ import (
 // Dialect defines the vendor-specific SQL contract implemented for each
 // supported database engine.
 //
-// Vendor implementations translate vendor-neutral [Changelog] operations into
-// executable upward SQL and infer corresponding downward (rollback) SQL using
-// the schema state prior to the changelog.
+// Vendor implementations live in dedicated subpackages (for example,
+// github.com/is-adjekofori/gokit/mkit/postgres) and translate vendor-neutral
+// [Changelog] operations into executable upward SQL while inferring downward
+// (rollback) SQL from the prior schema state.
 type Dialect interface {
 	// Name returns the canonical dialect identifier (for example, "postgres").
 	Name() string
@@ -37,15 +38,13 @@ type Dialect interface {
 
 var (
 	dialectMu       sync.RWMutex
-	dialectRegistry = map[string]Dialect{
-		"postgres":   Postgres(),
-		"postgresql": Postgres(),
-	}
+	dialectRegistry = map[string]Dialect{}
 )
 
-// RegisterDialect registers a custom or third-party [Dialect] under its
-// normalized lowercase [Dialect.Name] so it can be resolved via [DialectByName].
-func RegisterDialect(d Dialect) error {
+// RegisterDialect registers a [Dialect] under its normalized lowercase
+// [Dialect.Name] plus any optional aliases (for example, "postgresql") so it
+// can be resolved via [DialectByName] or [DialectFromDSN].
+func RegisterDialect(d Dialect, aliases ...string) error {
 	if d == nil {
 		return fmt.Errorf("%w: dialect must not be nil", ErrUnknownDialect)
 	}
@@ -53,21 +52,72 @@ func RegisterDialect(d Dialect) error {
 	if name == "" {
 		return fmt.Errorf("%w: dialect name must not be empty", ErrUnknownDialect)
 	}
+
 	dialectMu.Lock()
 	defer dialectMu.Unlock()
 	dialectRegistry[name] = d
+	for _, alias := range aliases {
+		if key := strings.ToLower(strings.TrimSpace(alias)); key != "" {
+			dialectRegistry[key] = d
+		}
+	}
 	return nil
 }
 
 // DialectByName resolves a registered [Dialect] by name (case-insensitive).
-// Built-in names include "postgres" (alias "postgresql").
+// Dialect subpackages (such as mkit/postgres) register themselves in init when
+// imported.
 func DialectByName(name string) (Dialect, error) {
 	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		return nil, fmt.Errorf("%w: dialect name is required", ErrUnknownDialect)
+	}
 	dialectMu.RLock()
 	d, ok := dialectRegistry[key]
 	dialectMu.RUnlock()
 	if !ok {
-		return nil, fmt.Errorf("%w: %q", ErrUnknownDialect, name)
+		return nil, fmt.Errorf("%w: %q (is the dialect package imported?)", ErrUnknownDialect, name)
 	}
 	return d, nil
+}
+
+// InferDialectFromDSN inspects an explicit DSN cue (such as a URL scheme or
+// SQLite file path) and returns the canonical dialect name ("postgres",
+// "sqlite", or "mysql"). It never falls back to a silent default and never
+// includes the raw DSN in error messages.
+func InferDialectFromDSN(dsn string) (string, error) {
+	trimmed := strings.TrimSpace(dsn)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: empty DSN (specify an explicit dialect or DSN)", ErrUnknownDialect)
+	}
+	lower := strings.ToLower(trimmed)
+
+	switch {
+	case strings.HasPrefix(lower, "postgres://"), strings.HasPrefix(lower, "postgresql://"):
+		return "postgres", nil
+	case strings.HasPrefix(lower, "sqlite://"), strings.HasPrefix(lower, "sqlite3://"),
+		strings.HasPrefix(lower, "file:"), lower == ":memory:":
+		return "sqlite", nil
+	case strings.HasPrefix(lower, "mysql://"),
+		strings.Contains(lower, "@tcp("), strings.Contains(lower, "@unix("):
+		return "mysql", nil
+	}
+
+	// Check SQLite file extensions ignoring optional query parameters (e.g. app.db?_fk=1).
+	pathPart, _, _ := strings.Cut(lower, "?")
+	if strings.HasSuffix(pathPart, ".db") || strings.HasSuffix(pathPart, ".sqlite") || strings.HasSuffix(pathPart, ".sqlite3") {
+		return "sqlite", nil
+	}
+
+	return "", fmt.Errorf("%w: cannot infer dialect from DSN (specify an explicit dialect)", ErrUnknownDialect)
+}
+
+// DialectFromDSN infers the dialect name from dsn via [InferDialectFromDSN]
+// and resolves the registered [Dialect] via [DialectByName].
+func DialectFromDSN(dsn string) (Dialect, error) {
+	name, err := InferDialectFromDSN(dsn)
+	if err != nil {
+		return nil, err
+	}
+	return DialectByName(name)
 }

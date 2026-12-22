@@ -164,31 +164,16 @@ func openTestSQLite(t *testing.T) *sql.DB {
 	return db
 }
 
-func TestPostgres_PlaceholderAndMigrationsTableSQL(t *testing.T) {
-	pg := mkit.Postgres()
-	if pg.Placeholder(1) != "$1" || pg.Placeholder(4) != "$4" {
-		t.Fatalf("unexpected placeholders: %q, %q", pg.Placeholder(1), pg.Placeholder(4))
-	}
-	ddl := pg.CreateMigrationsTableSQL(mkit.DefaultMigrationsTable)
-	want := `CREATE TABLE IF NOT EXISTS "mkit_migrations" (` + "\n" +
-		`    "version" TEXT NOT NULL,` + "\n" +
-		`    "name" TEXT NOT NULL,` + "\n" +
-		`    "checksum" TEXT NOT NULL,` + "\n" +
-		`    "applied_at" TIMESTAMPTZ NOT NULL DEFAULT now(),` + "\n" +
-		`    CONSTRAINT "pk_mkit_migrations" PRIMARY KEY ("version")` + "\n" +
-		`);`
-	if ddl != want {
-		t.Fatalf("CreateMigrationsTableSQL mismatch:\ngot:\n%s\nwant:\n%s", ddl, want)
-	}
-}
-
 func TestNewRunner_Validation(t *testing.T) {
 	db := openTestSQLite(t)
-	if _, err := mkit.NewRunner(mkit.RunnerConfig{FS: fstest.MapFS{}}); err == nil {
+	if _, err := mkit.NewRunner(mkit.RunnerConfig{FS: fstest.MapFS{}, Dialect: sqliteTestDialect{}}); err == nil {
 		t.Fatal("expected error for nil DB")
 	}
-	if _, err := mkit.NewRunner(mkit.RunnerConfig{DB: db}); err == nil {
+	if _, err := mkit.NewRunner(mkit.RunnerConfig{DB: db, Dialect: sqliteTestDialect{}}); err == nil {
 		t.Fatal("expected error for nil FS")
+	}
+	if _, err := mkit.NewRunner(mkit.RunnerConfig{DB: db, FS: fstest.MapFS{}}); err == nil {
+		t.Fatal("expected error for nil Dialect")
 	}
 }
 

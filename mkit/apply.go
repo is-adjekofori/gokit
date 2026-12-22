@@ -33,6 +33,42 @@ func Apply(base *Schema, cl *Changelog) (*Schema, error) {
 	return state, nil
 }
 
+// Step captures the schema state immediately before and after a single
+// validated [Operation] produced by [StepChangelog]. Dialect implementations
+// use Step slices to render granular upward ALTER statements and infer exact
+// downward (rollback) SQL.
+type Step struct {
+	Before    *Schema
+	After     *Schema
+	Operation Operation
+}
+
+// StepChangelog validates and applies every upward operation in cl starting
+// from prev, returning the ordered before/after snapshots for each step.
+// Neither prev nor cl is mutated. A nil prev is treated as an empty schema.
+func StepChangelog(cl *Changelog, prev *Schema) ([]Step, error) {
+	if cl == nil {
+		return nil, fmt.Errorf("%w: nil changelog", ErrInvalidOperation)
+	}
+	state := cloneSchema(prev)
+	steps := make([]Step, 0, len(cl.Operations))
+	for i, op := range cl.Operations {
+		before := cloneSchema(state)
+		if err := applyOperation(state, i, op); err != nil {
+			return nil, err
+		}
+		steps = append(steps, Step{
+			Before:    before,
+			After:     cloneSchema(state),
+			Operation: op,
+		})
+	}
+	if _, err := sortTablesTopologically(state.Tables); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidOperation, err)
+	}
+	return steps, nil
+}
+
 // Replay reconstructs a [Schema] by applying changelogs sequentially starting
 // from an empty schema.
 func Replay(changelogs ...*Changelog) (*Schema, error) {

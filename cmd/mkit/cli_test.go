@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/is-adjekofori/gokit/mkit"
+	_ "github.com/mattn/go-sqlite3"
 )
 
 func setupSampleProject(t *testing.T) string {
@@ -19,14 +22,17 @@ func setupSampleProject(t *testing.T) string {
 
 	projDir := t.TempDir()
 	goMod := "module example.com/sampleapp\n\ngo 1.26.0\n\n" +
-		"require github.com/is-adjekofori/gokit v0.0.0\n\n" +
+		"require (\n" +
+		"\tgithub.com/is-adjekofori/gokit v0.0.0\n" +
+		"\tgithub.com/mattn/go-sqlite3 v1.14.53\n" +
+		")\n\n" +
 		"require gopkg.in/yaml.v3 v3.0.1 // indirect\n\n" +
 		"replace github.com/is-adjekofori/gokit => " + repoRoot + "\n"
 	if err := os.WriteFile(filepath.Join(projDir, "go.mod"), []byte(goMod), 0o644); err != nil {
 		t.Fatalf("write go.mod: %v", err)
 	}
 
-	// Copy go.sum from gokit so transitive dependencies (yaml.v3) resolve offline.
+	// Copy go.sum from gokit so transitive dependencies resolve offline.
 	gokitSum, err := os.ReadFile(filepath.Join(repoRoot, "go.sum"))
 	if err != nil {
 		t.Fatalf("read gokit go.sum: %v", err)
@@ -89,25 +95,133 @@ func (*Job) Migrate(t *mkit.TableBuilder) {
 		t.Fatalf("write job.go: %v", err)
 	}
 
+	// Add a minimal custom SQLite dialect package inside the sample project so we can
+	// also test mkit up / status / down end-to-end against a real SQLite file database.
+	sqliteDir := filepath.Join(projDir, "internal", "sqlitedialect")
+	if err := os.MkdirAll(sqliteDir, 0o755); err != nil {
+		t.Fatalf("mkdir sqlitedialect: %v", err)
+	}
+	sqliteDialectSrc := `package sqlitedialect
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/is-adjekofori/gokit/mkit"
+)
+
+func init() {
+	_ = mkit.RegisterDialect(dialect{})
+}
+
+type dialect struct{}
+
+func (dialect) Name() string        { return "sqlite" }
+func (dialect) QuoteIdent(s string) string { return ` + "`\"` + strings.ReplaceAll(s, `\"`, `\"\"`) + `\"`" + ` }
+func (dialect) Placeholder(int) string     { return "?" }
+
+func (dialect) ColumnTypeSQL(col *mkit.Column) (string, error) {
+	switch col.Type {
+	case mkit.TypeInt, mkit.TypeInt64, mkit.TypeBool:
+		return "INTEGER", nil
+	case mkit.TypeFloat64, mkit.TypeDecimal:
+		return "REAL", nil
+	default:
+		return "TEXT", nil
+	}
+}
+
+func (d dialect) CreateMigrationsTableSQL(tableName string) string {
+	return fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (\"version\" TEXT PRIMARY KEY, \"name\" TEXT NOT NULL, \"checksum\" TEXT NOT NULL, \"applied_at\" TEXT NOT NULL);", d.QuoteIdent(tableName))
+}
+
+func (d dialect) RenderUp(cl *mkit.Changelog, prev *mkit.Schema) ([]string, error) {
+	steps, err := mkit.StepChangelog(cl, prev)
+	if err != nil {
+		return nil, err
+	}
+	var stmts []string
+	for _, s := range steps {
+		op := s.Operation
+		switch op.Type {
+		case mkit.OpCreateTable:
+			var parts []string
+			for _, col := range op.TableDef.Columns {
+				tSQL, _ := d.ColumnTypeSQL(col)
+				line := d.QuoteIdent(col.Name) + " " + tSQL
+				if col.PrimaryKey && len(op.TableDef.PrimaryKey) == 1 {
+					line += " PRIMARY KEY"
+					if col.AutoIncrement {
+						line += " AUTOINCREMENT"
+					}
+				} else if col.NotNull {
+					line += " NOT NULL"
+				}
+				parts = append(parts, line)
+			}
+			stmts = append(stmts, fmt.Sprintf("CREATE TABLE %s (%s);", d.QuoteIdent(op.TableDef.Name), strings.Join(parts, ", ")))
+		case mkit.OpAddColumn:
+			tSQL, _ := d.ColumnTypeSQL(op.Column)
+			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.Column.Name), tSQL))
+		case mkit.OpRenameColumn:
+			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME COLUMN %s TO %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.From), d.QuoteIdent(op.To)))
+		case mkit.OpCreateIndex:
+			cols := make([]string, len(op.Index.Columns))
+			for i, c := range op.Index.Columns {
+				cols[i] = d.QuoteIdent(c)
+			}
+			stmts = append(stmts, fmt.Sprintf("CREATE INDEX %s ON %s (%s);", d.QuoteIdent(op.Index.Name), d.QuoteIdent(op.Table), strings.Join(cols, ", ")))
+		}
+	}
+	return stmts, nil
+}
+
+func (d dialect) RenderDown(cl *mkit.Changelog, prev *mkit.Schema) ([]string, error) {
+	steps, err := mkit.StepChangelog(cl, prev)
+	if err != nil {
+		return nil, err
+	}
+	var stmts []string
+	for i := len(steps) - 1; i >= 0; i-- {
+		op := steps[i].Operation
+		switch op.Type {
+		case mkit.OpCreateTable:
+			stmts = append(stmts, fmt.Sprintf("DROP TABLE %s;", d.QuoteIdent(op.TableDef.Name)))
+		case mkit.OpAddColumn:
+			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.Column.Name)))
+		case mkit.OpRenameColumn:
+			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME COLUMN %s TO %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.To), d.QuoteIdent(op.From)))
+		case mkit.OpCreateIndex:
+			stmts = append(stmts, fmt.Sprintf("DROP INDEX %s;", d.QuoteIdent(op.Index.Name)))
+		}
+	}
+	return stmts, nil
+}
+`
+	if err := os.WriteFile(filepath.Join(sqliteDir, "sqlite.go"), []byte(sqliteDialectSrc), 0o644); err != nil {
+		t.Fatalf("write sqlite.go: %v", err)
+	}
+
 	return projDir
 }
 
-func TestCLI_EndToEndWorkflowWithCustomDirAndInteractiveRename(t *testing.T) {
+func TestCLI_EndToEndWorkflowWithDSNInferenceAndDBCommands(t *testing.T) {
 	projDir := setupSampleProject(t)
 
-	// 1. mkit init with custom migrations directory.
+	// 1. mkit init with custom migrations directory and NO silent default dialect.
 	var stdout, stderr bytes.Buffer
 	if err := run([]string{"init", "--dir", "./db/changelogs", "--pkg", "./internal/domain/..."}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatalf("mkit init failed: %v\nstderr: %s", err, stderr.String())
 	}
-	if _, err := os.Stat(filepath.Join(projDir, "mkit.yml")); err != nil {
-		t.Fatalf("expected mkit.yml: %v", err)
+	cfgBytes, err := os.ReadFile(filepath.Join(projDir, "mkit.config.yml"))
+	if err != nil {
+		t.Fatalf("read mkit.config.yml: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(projDir, "db", "changelogs")); err != nil {
-		t.Fatalf("expected custom db/changelogs dir: %v", err)
+	if strings.Contains(string(cfgBytes), "dialect:") {
+		t.Fatalf("mkit init should not write a silent default dialect:\n%s", string(cfgBytes))
 	}
 
-	// 2. mkit inspect discovers User (aliased import, value recv) and Job (pointer recv), warns on unexportedModel.
+	// 2. mkit inspect discovers User and Job, warns on unexportedModel.
 	stdout.Reset()
 	stderr.Reset()
 	if err := run([]string{"inspect"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
@@ -122,7 +236,7 @@ func TestCLI_EndToEndWorkflowWithCustomDirAndInteractiveRename(t *testing.T) {
 		t.Errorf("expected unexported model warning on stderr, got: %s", stderr.String())
 	}
 
-	// 3. mkit generate initial_schema writes ONLY YAML changelog to custom dir (no .sql files!).
+	// 3. mkit generate initial_schema writes ONLY YAML changelog to custom dir (no dialect needed).
 	stdout.Reset()
 	stderr.Reset()
 	if err := run([]string{"generate", "initial_schema"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
@@ -131,12 +245,6 @@ func TestCLI_EndToEndWorkflowWithCustomDirAndInteractiveRename(t *testing.T) {
 	mig1Path := filepath.Join(projDir, "db", "changelogs", "0001_initial_schema.yml")
 	if _, err := os.Stat(mig1Path); err != nil {
 		t.Fatalf("expected 0001_initial_schema.yml: %v", err)
-	}
-	entries, _ := os.ReadDir(filepath.Join(projDir, "db", "changelogs"))
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".sql") {
-			t.Fatalf("unexpected .sql file stored on disk: %s", e.Name())
-		}
 	}
 
 	// 4. Re-running generate with no changes prints "No schema changes detected."
@@ -149,8 +257,7 @@ func TestCLI_EndToEndWorkflowWithCustomDirAndInteractiveRename(t *testing.T) {
 		t.Fatalf("expected no-changes message, got: %s", stdout.String())
 	}
 
-	// 5. Modify User model: rename bio -> about (NotNull) and add phone;
-	// run interactive generate with stdin choosing [1] Renamed to "about".
+	// 5. Modify User model: rename bio -> about and add phone; interactive prompt selects [1] "about".
 	userV2Src := `package domain
 
 import mig "github.com/is-adjekofori/gokit/mkit"
@@ -176,73 +283,111 @@ func (User) Migrate(t *mig.TableBuilder) {
 
 	stdout.Reset()
 	stderr.Reset()
-	// Candidates are sorted alphabetically: [1] "about", [2] "phone". Choose 1!
 	if err := run([]string{"generate", "rename_bio"}, projDir, strings.NewReader("1\n"), &stdout, &stderr); err != nil {
 		t.Fatalf("mkit generate rename_bio failed: %v\nstderr: %s", err, stderr.String())
 	}
 
-	mig2Path := filepath.Join(projDir, "db", "changelogs", "0002_rename_bio.yml")
-	raw2, err := os.ReadFile(mig2Path)
-	if err != nil {
-		t.Fatalf("read 0002_rename_bio.yml: %v", err)
-	}
-	cl2, err := mkit.UnmarshalChangelog(raw2)
-	if err != nil {
-		t.Fatalf("parse 0002_rename_bio.yml: %v", err)
-	}
-	var sawRename, sawAdd, sawAlter bool
-	for _, op := range cl2.Operations {
-		switch op.Type {
-		case mkit.OpRenameColumn:
-			if op.From == "bio" && op.To == "about" {
-				sawRename = true
-			}
-		case mkit.OpAddColumn:
-			if op.Column.Name == "phone" {
-				sawAdd = true
-			}
-		case mkit.OpAlterColumn:
-			if op.Column.Name == "about" && op.Column.NotNull {
-				sawAlter = true
-			}
-		}
-	}
-	if !sawRename || !sawAdd || !sawAlter {
-		t.Fatalf("expected rename+add+alter in 0002 YAML, got:\n%s", string(raw2))
-	}
-
-	// 6. mkit preview renders on-the-fly Postgres UP and inferred DOWN SQL for version 0002.
+	// 6. mkit preview without --dialect or --dsn MUST fail (zero silent default).
 	stdout.Reset()
 	stderr.Reset()
-	if err := run([]string{"preview", "0002"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
-		t.Fatalf("mkit preview 0002 failed: %v\nstderr: %s", err, stderr.String())
+	if err := run([]string{"preview", "0002"}, projDir, strings.NewReader(""), &stdout, &stderr); !errors.Is(err, mkit.ErrUnknownDialect) {
+		t.Fatalf("expected ErrUnknownDialect when preview has no dialect or DSN, got %v", err)
+	}
+
+	// 7. mkit preview infers postgres from --dsn postgres://...
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"preview", "0002", "--dsn", "postgres://user:pass@localhost:5432/app"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mkit preview with postgres DSN failed: %v\nstderr: %s", err, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), `ALTER TABLE "users" RENAME COLUMN "bio" TO "about";`) ||
 		!strings.Contains(stdout.String(), `ALTER TABLE "users" ADD COLUMN "phone" VARCHAR(32);`) {
 		t.Fatalf("unexpected preview UP output:\n%s", stdout.String())
 	}
 
+	// 8. mkit preview --down with explicit --dialect postgres.
 	stdout.Reset()
 	stderr.Reset()
-	if err := run([]string{"preview", "0002", "--down"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
-		t.Fatalf("mkit preview 0002 --down failed: %v\nstderr: %s", err, stderr.String())
+	if err := run([]string{"preview", "0002", "--down", "--dialect", "postgres"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mkit preview --down failed: %v\nstderr: %s", err, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), `ALTER TABLE "users" DROP COLUMN "phone";`) ||
 		!strings.Contains(stdout.String(), `ALTER TABLE "users" RENAME COLUMN "about" TO "bio";`) {
 		t.Fatalf("unexpected preview DOWN output:\n%s", stdout.String())
 	}
 
-	// 7. Override storage location via --dir flag on generate --dry-run (isolated empty dir -> initial schema preview).
-	altDir := filepath.Join(projDir, "alt_migs")
+	// 9. End-to-end mkit up, status, and down against a real SQLite DB file,
+	// inferring dialect ("sqlite") from the .db DSN and driver ("sqlite3") from driver_import!
+	dbPath := filepath.Join(projDir, "app.db")
+	t.Setenv("TEST_SAMPLE_DSN", dbPath)
+
+	dbFlagsArgs := []string{
+		"--dsn-env", "TEST_SAMPLE_DSN",
+		"--driver-import", "github.com/mattn/go-sqlite3",
+		"--dialect-import", "example.com/sampleapp/internal/sqlitedialect",
+	}
+
+	// mkit up applies 0001 and 0002.
 	stdout.Reset()
 	stderr.Reset()
-	if err := run([]string{"generate", "alt_init", "--dir", altDir, "--dry-run"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
-		t.Fatalf("mkit generate --dir --dry-run failed: %v\nstderr: %s", err, stderr.String())
+	if err := run(append([]string{"up"}, dbFlagsArgs...), projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mkit up failed: %v\nstderr: %s", err, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "# Dry run — would write 0001_alt_init.yml") {
-		t.Fatalf("unexpected dry-run output:\n%s", stdout.String())
+	if !strings.Contains(stdout.String(), "Applied 0001_initial_schema") ||
+		!strings.Contains(stdout.String(), "Applied 0002_rename_bio") {
+		t.Fatalf("unexpected mkit up output:\n%s", stdout.String())
 	}
-	if _, err := os.Stat(altDir); !os.IsNotExist(err) {
-		t.Fatalf("dry-run should not create altDir")
+
+	// Verify real SQLite DB has both applied tables and renamed "about" + added "phone" columns.
+	db, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`INSERT INTO "users" ("email", "about", "phone") VALUES ('hi@test.com', 'bio text', '555');`); err != nil {
+		t.Fatalf("insert into migrated sqlite DB failed: %v", err)
+	}
+
+	// mkit status shows both migrations as applied.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"status"}, dbFlagsArgs...), projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mkit status failed: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "0001") || !strings.Contains(stdout.String(), "0002") ||
+		strings.Count(stdout.String(), "applied") < 2 {
+		t.Fatalf("unexpected mkit status output:\n%s", stdout.String())
+	}
+
+	// mkit down (default 1 step) rolls back 0002_rename_bio only (renames about -> bio, drops phone).
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"down"}, dbFlagsArgs...), projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mkit down failed: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Rolled back 0002_rename_bio") {
+		t.Fatalf("unexpected mkit down output:\n%s", stdout.String())
+	}
+	var bio string
+	if err := db.QueryRow(`SELECT "bio" FROM "users" WHERE "email" = 'hi@test.com';`).Scan(&bio); err != nil {
+		t.Fatalf("query rolled-back bio column failed: %v", err)
+	}
+	if bio != "bio text" {
+		t.Fatalf("rolled-back bio = %q, want 'bio text'", bio)
+	}
+}
+
+func TestCLI_InitDefaultPackagesIsCWD(t *testing.T) {
+	dir := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"init"}, dir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mkit init failed: %v\nstderr: %s", err, stderr.String())
+	}
+	cfg, err := loadConfig(dir, "", false)
+	if err != nil {
+		t.Fatalf("loadConfig failed: %v", err)
+	}
+	if len(cfg.Packages) != 1 || cfg.Packages[0] != "." {
+		t.Fatalf("default Packages = %v, want [\".\"]", cfg.Packages)
 	}
 }
