@@ -27,6 +27,10 @@ type RunnerConfig struct {
 	Dialect Dialect
 	// TableName overrides the version-tracking table name. Defaults to [DefaultMigrationsTable].
 	TableName string
+	// Models is an optional initial list of domain models implementing [Migrator]
+	// used by [Runner.CheckSync]. Additional models may be registered later via
+	// [Runner.Register].
+	Models []Migrator
 }
 
 // MigrationState describes the status of a migration reported by [Runner.Status].
@@ -72,6 +76,7 @@ type Runner struct {
 	fsys      fs.FS
 	dialect   Dialect
 	tableName string
+	models    []Migrator
 }
 
 // NewRunner validates cfg and returns a ready-to-use [Runner].
@@ -94,7 +99,16 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		fsys:      cfg.FS,
 		dialect:   cfg.Dialect,
 		tableName: tableName,
+		models:    slices.Clone(cfg.Models),
 	}, nil
+}
+
+// Register appends one or more domain models implementing [Migrator] to the
+// runner for schema drift checks performed by [Runner.CheckSync]. It returns r
+// so calls can be chained during application setup.
+func (r *Runner) Register(models ...Migrator) *Runner {
+	r.models = append(r.models, models...)
+	return r
 }
 
 // Up applies all pending YAML changelogs in version order. Each migration's
@@ -413,6 +427,25 @@ func (r *Runner) loadAppliedRows(ctx context.Context) ([]appliedRow, error) {
 		return compareVersions(a.version, b.version)
 	})
 	return out, nil
+}
+
+// loadAppliedRowsReadFirst attempts a read-only SELECT against the tracking
+// table first so startup sync checks succeed under least-privilege database
+// roles without DDL permissions. If the initial query fails (for example on a
+// fresh database where the tracking table does not yet exist), it falls back to
+// ensuring the tracking table and retrying.
+func (r *Runner) loadAppliedRowsReadFirst(ctx context.Context) ([]appliedRow, error) {
+	rows, err := r.loadAppliedRows(ctx)
+	if err == nil {
+		return rows, nil
+	}
+	if ctx.Err() != nil {
+		return nil, err
+	}
+	if ensureErr := r.ensureMigrationsTable(ctx); ensureErr != nil {
+		return nil, fmt.Errorf("%w (creating tracking table %q also failed: %v)", err, r.tableName, ensureErr)
+	}
+	return r.loadAppliedRows(ctx)
 }
 
 func (r *Runner) loadVerifiedHistory(ctx context.Context) (files []*ChangelogFile, appliedByVer map[string]appliedRow, appliedCount int, err error) {

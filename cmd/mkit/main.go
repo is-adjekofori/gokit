@@ -59,6 +59,8 @@ func run(args []string, workDir string, stdin io.Reader, stdout, stderr io.Write
 		return runPreview(rest, workDir, stdout, stderr)
 	case "inspect":
 		return runInspect(rest, workDir, stdout, stderr)
+	case "check":
+		return runCheck(rest, workDir, stdout, stderr)
 	case "up":
 		return runUp(rest, workDir, stdout, stderr)
 	case "down":
@@ -83,6 +85,7 @@ Commands:
                       (aliases: gen, diff)
   preview [version]   Render on-the-fly SQL from stored YAML changelogs (requires --dialect or --dsn)
   inspect             List discovered Migrator models and print the collected schema YAML
+  check               Verify models match stored YAML changelogs (add --db to also verify the database)
   up                  Apply pending YAML changelogs to the database on the fly
   down [steps]        Roll back the last N applied migrations (default 1)
   status              Show applied/pending migration status from the database
@@ -358,6 +361,75 @@ func runInspect(args []string, workDir string, stdout, stderr io.Writer) error {
 	return runHarness(workDir, disc, harnessOptions{
 		Action: "inspect",
 	}, strings.NewReader(""), stdout, stderr)
+}
+
+func runCheck(args []string, workDir string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		f        dbFlags
+		pkgsFlag stringSliceFlag
+		verbose  = fs.Bool("verbose", false, "Print pending non-interactive YAML diff when model drift is found")
+		checkDB  = fs.Bool("db", false, "Also connect to the database and verify applied migrations via Runner.CheckSync")
+	)
+	registerDBFlags(fs, &f)
+	fs.Var(&pkgsFlag, "pkg", "Package pattern to scan (repeatable, overrides mkit.config.yml)")
+
+	valueFlags := map[string]bool{
+		"config": true, "dir": true, "dialect": true, "dialect-import": true,
+		"dsn": true, "dsn-env": true, "driver": true, "driver-import": true,
+		"table": true, "pkg": true,
+	}
+	if err := fs.Parse(reorderFlagsBeforePositional(args, valueFlags)); err != nil {
+		return err
+	}
+
+	cfg, err := loadConfig(workDir, f.cfgPath, f.cfgPath != "")
+	if err != nil {
+		return err
+	}
+	if f.dir != "" {
+		cfg.MigrationsDir = f.dir
+	}
+	if len(pkgsFlag) > 0 {
+		cfg.Packages = pkgsFlag
+	}
+
+	disc, err := discoverModels(workDir, cfg.Packages)
+	if err != nil {
+		return err
+	}
+	for _, w := range disc.Warnings {
+		fmt.Fprintf(stderr, "warning: %s\n", w)
+	}
+	if len(disc.Models) == 0 {
+		return fmt.Errorf("no exported models implementing mkit.Migrator found in %v", cfg.Packages)
+	}
+
+	if !*checkDB {
+		return runHarness(workDir, disc, harnessOptions{
+			Action:        "check",
+			MigrationsDir: resolvePath(workDir, cfg.MigrationsDir),
+			Verbose:       *verbose,
+		}, strings.NewReader(""), stdout, stderr)
+	}
+
+	_, dbOpts, err := resolveDBHarnessOptions(workDir, "check", 0, f)
+	if err != nil {
+		return err
+	}
+
+	return runCheckDBHarness(workDir, disc, checkDBHarnessOptions{
+		MigrationsDir: dbOpts.MigrationsDir,
+		DialectName:   dbOpts.DialectName,
+		DialectImport: dbOpts.DialectImport,
+		DriverName:    dbOpts.DriverName,
+		DriverImport:  dbOpts.DriverImport,
+		TableName:     dbOpts.TableName,
+		DSN:           dbOpts.DSN,
+		Verbose:       *verbose,
+	}, stdout, stderr)
 }
 
 type dbFlags struct {

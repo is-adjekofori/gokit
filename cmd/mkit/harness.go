@@ -13,12 +13,13 @@ import (
 )
 
 type harnessOptions struct {
-	Action        string // "generate" or "inspect"
+	Action        string // "generate", "inspect", or "check"
 	MigrationsDir string
 	Name          string
 	Numbering     string
 	DryRun        bool
 	NoPrompt      bool
+	Verbose       bool
 }
 
 type dbHarnessOptions struct {
@@ -31,6 +32,17 @@ type dbHarnessOptions struct {
 	TableName     string
 	Steps         int
 	DSN           string // passed strictly via MKIT_DSN env var, never written to disk
+}
+
+type checkDBHarnessOptions struct {
+	MigrationsDir string
+	DialectName   string
+	DialectImport string
+	DriverName    string
+	DriverImport  string
+	TableName     string
+	DSN           string // passed strictly via MKIT_DSN env var, never written to disk
+	Verbose       bool
 }
 
 type harnessImport struct {
@@ -52,6 +64,19 @@ type harnessTemplateData struct {
 	Numbering     string
 	DryRun        bool
 	NoPrompt      bool
+	Verbose       bool
+}
+
+type checkDBHarnessTemplateData struct {
+	Imports       []harnessImport
+	Models        []harnessModel
+	MigrationsDir string
+	DialectName   string
+	DialectImport string
+	DriverName    string
+	DriverImport  string
+	TableName     string
+	Verbose       bool
 }
 
 const harnessTemplateSrc = `// Code generated temporarily by cmd/mkit. DO NOT EDIT.
@@ -123,6 +148,26 @@ func main() {
 			return
 		}
 		fmt.Printf("Created changelog: %s (%d operations)\n", cf.Filename, len(cf.Changelog.Operations))
+
+	case "check":
+		report, err := mkit.CheckDriftDir({{ printf "%q" .MigrationsDir }}, models...)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mkit check: %v\n", err)
+			os.Exit(1)
+		}
+		if !report.HasDrift() {
+			fmt.Printf("OK: models match %d changelog(s) — no schema drift detected.\n", report.ChangelogCount)
+			return
+		}
+		fmt.Fprintln(os.Stderr, report.String())
+		if {{ .Verbose }} && report.Pending != nil {
+			if raw, merr := mkit.MarshalChangelog(report.Pending); merr == nil {
+				fmt.Fprintln(os.Stderr, "\n# Pending changelog diff (non-interactive):")
+				_, _ = os.Stderr.Write(raw)
+			}
+		}
+		fmt.Fprintln(os.Stderr, "\nRun \"mkit generate <name>\" to create a changelog or reconcile your models/changelogs.")
+		os.Exit(1)
 	}
 }
 `
@@ -243,9 +288,120 @@ func main() {
 }
 `
 
+const checkDBHarnessTemplateSrc = `// Code generated temporarily by cmd/mkit. DO NOT EDIT.
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"time"
+
+	"github.com/is-adjekofori/gokit/mkit"
+{{- if .DialectImport }}
+	_ {{ printf "%q" .DialectImport }}
+{{- end }}
+	_ {{ printf "%q" .DriverImport }}
+{{- range .Imports }}
+	{{ .Alias }} {{ printf "%q" .Path }}
+{{- end }}
+)
+
+type emptyFS struct{}
+
+func (emptyFS) Open(string) (fs.File, error) { return nil, fs.ErrNotExist }
+func (emptyFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if name == "." {
+		return nil, nil
+	}
+	return nil, fs.ErrNotExist
+}
+
+func main() {
+	dsn := os.Getenv("MKIT_DSN")
+	if dsn == "" {
+		fmt.Fprintln(os.Stderr, "mkit check: MKIT_DSN environment variable is empty")
+		os.Exit(1)
+	}
+
+	dialect, err := mkit.DialectByName({{ printf "%q" .DialectName }})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mkit check: %v\n", err)
+		os.Exit(1)
+	}
+
+	db, err := sql.Open({{ printf "%q" .DriverName }}, dsn)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mkit check: open database: %v\n", err)
+		os.Exit(1)
+	}
+	defer func() { _ = db.Close() }()
+
+	pingCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := db.PingContext(pingCtx); err != nil {
+		cancel()
+		fmt.Fprintf(os.Stderr, "mkit check: ping database: %v\n", err)
+		os.Exit(1)
+	}
+	cancel()
+
+	migDir := {{ printf "%q" .MigrationsDir }}
+	var migFS fs.FS
+	if info, statErr := os.Stat(migDir); errors.Is(statErr, os.ErrNotExist) {
+		migFS = emptyFS{}
+	} else if statErr != nil {
+		fmt.Fprintf(os.Stderr, "mkit check: stat migrations dir: %v\n", statErr)
+		os.Exit(1)
+	} else if !info.IsDir() {
+		fmt.Fprintf(os.Stderr, "mkit check: migrations path %q is not a directory\n", migDir)
+		os.Exit(1)
+	} else {
+		migFS = os.DirFS(migDir)
+	}
+
+	models := []mkit.Migrator{
+{{- range .Models }}
+		new({{ .PkgAlias }}.{{ .TypeName }}),
+{{- end }}
+	}
+
+	runner, err := mkit.NewRunner(mkit.RunnerConfig{
+		DB:        db,
+		FS:        migFS,
+		Dialect:   dialect,
+		TableName: {{ printf "%q" .TableName }},
+		Models:    models,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mkit check: %v\n", err)
+		os.Exit(1)
+	}
+
+	if err := runner.CheckSync(context.Background()); err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		if {{ .Verbose }} {
+			var syncErr *mkit.SyncError
+			if errors.As(err, &syncErr) && syncErr.Drift != nil && syncErr.Drift.Pending != nil {
+				if raw, merr := mkit.MarshalChangelog(syncErr.Drift.Pending); merr == nil {
+					fmt.Fprintln(os.Stderr, "\n# Pending changelog diff (non-interactive):")
+					_, _ = os.Stderr.Write(raw)
+				}
+			}
+		}
+		os.Exit(1)
+	}
+
+	fmt.Printf("OK: database, changelogs, and %d model(s) are in sync.\n", len(models))
+}
+`
+
 var (
-	harnessTmpl   = template.Must(template.New("harness").Parse(harnessTemplateSrc))
-	dbHarnessTmpl = template.Must(template.New("db_harness").Parse(dbHarnessTemplateSrc))
+	harnessTmpl        = template.Must(template.New("harness").Parse(harnessTemplateSrc))
+	dbHarnessTmpl      = template.Must(template.New("db_harness").Parse(dbHarnessTemplateSrc))
+	checkDBHarnessTmpl = template.Must(template.New("check_db_harness").Parse(checkDBHarnessTemplateSrc))
 )
 
 var builtInDialectImports = map[string]string{
@@ -337,7 +493,48 @@ func runDBHarness(workDir, moduleDir string, opts dbHarnessOptions, stdout, stde
 	return nil
 }
 
-func renderHarnessSource(models []DiscoveredModel, opts harnessOptions) ([]byte, error) {
+func runCheckDBHarness(workDir string, disc *DiscoverResult, opts checkDBHarnessOptions, stdout, stderr io.Writer) error {
+	imports, hModels := buildHarnessModels(disc.Models)
+	data := checkDBHarnessTemplateData{
+		Imports:       imports,
+		Models:        hModels,
+		MigrationsDir: opts.MigrationsDir,
+		DialectName:   opts.DialectName,
+		DialectImport: opts.DialectImport,
+		DriverName:    opts.DriverName,
+		DriverImport:  opts.DriverImport,
+		TableName:     opts.TableName,
+		Verbose:       opts.Verbose,
+	}
+
+	var buf bytes.Buffer
+	if err := checkDBHarnessTmpl.Execute(&buf, data); err != nil {
+		return fmt.Errorf("render check-db runner template: %w", err)
+	}
+
+	tmpDir, err := os.MkdirTemp(disc.ModuleDir, ".mkit-check-*")
+	if err != nil {
+		return fmt.Errorf("create temp check-db runner dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	mainFile := filepath.Join(tmpDir, "main.go")
+	if err := os.WriteFile(mainFile, buf.Bytes(), 0o600); err != nil {
+		return fmt.Errorf("write temp check-db runner: %w", err)
+	}
+
+	cmd := exec.Command("go", "run", mainFile)
+	cmd.Dir = workDir
+	cmd.Env = append(os.Environ(), "MKIT_DSN="+opts.DSN)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("run database sync check: %w", err)
+	}
+	return nil
+}
+
+func buildHarnessModels(models []DiscoveredModel) ([]harnessImport, []harnessModel) {
 	importSet := make(map[string]struct{})
 	for _, m := range models {
 		importSet[m.ImportPath] = struct{}{}
@@ -363,6 +560,11 @@ func renderHarnessSource(models []DiscoveredModel, opts harnessOptions) ([]byte,
 			TypeName: m.TypeName,
 		}
 	}
+	return imports, hModels
+}
+
+func renderHarnessSource(models []DiscoveredModel, opts harnessOptions) ([]byte, error) {
+	imports, hModels := buildHarnessModels(models)
 
 	data := harnessTemplateData{
 		Imports:       imports,
@@ -373,6 +575,7 @@ func renderHarnessSource(models []DiscoveredModel, opts harnessOptions) ([]byte,
 		Numbering:     opts.Numbering,
 		DryRun:        opts.DryRun,
 		NoPrompt:      opts.NoPrompt,
+		Verbose:       opts.Verbose,
 	}
 
 	var buf bytes.Buffer

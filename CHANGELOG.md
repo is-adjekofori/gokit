@@ -11,9 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** Renamed the email delivery package from `mkit` to `mailkit` (`github.com/is-adjekofori/gokit/mailkit`) to free `mkit` for the migration kit.
 
 ### Added
-- `mkit`: Vendor-agnostic declarative SQL migration toolkit (`Migrator`, fluent `*TableBuilder` / `*ColumnBuilder` / `*ForeignKeyBuilder`, `Collect`, upward-only editable YAML `Changelog` storage, defensive `RenameResolver` + `Diff`, `Apply`/`Replay`/`StepChangelog`, pluggable `Dialect` registry with `InferDialectFromDSN` / `DialectFromDSN`, and an on-the-fly `*sql.DB` `Runner` with `mkit_migrations` version/checksum tracking).
+- `mkit`: Vendor-agnostic declarative SQL migration toolkit (`Migrator`, fluent `*TableBuilder` / `*ColumnBuilder` / `*ForeignKeyBuilder`, `Collect`, upward-only editable YAML `Changelog` storage, defensive `RenameResolver` + `Diff`, `Apply`/`Replay`/`StepChangelog`, pluggable `Dialect` registry with `InferDialectFromDSN` / `DialectFromDSN`, offline schema drift detection via `CheckDrift`/`CheckDriftDir`/`DriftReport`, and an on-the-fly `*sql.DB` `Runner` with `mkit_migrations` version/checksum tracking plus `RunnerConfig.Models`, `Register`, `CheckSync`, `CheckDBSync`, and structured `*SyncError`).
 - `mkit/postgres`: PostgreSQL `Dialect` subpackage (`postgres.New()` with `init()` registration under `"postgres"` / `"postgresql"`) rendering upward DDL and inferring downward (rollback) DDL.
-- `cmd/mkit`: Interactive CLI (`init`, `generate`/`gen`/`diff`, `preview`, `inspect`, `up`, `down`, `status`) with configurable YAML changelog directories, explicit or DSN-inferred dialect resolution, and project-driver harness execution.
+- `cmd/mkit`: Interactive CLI (`init`, `generate`/`gen`/`diff`, `preview`, `inspect`, `check` with optional `--db` and `--verbose`, `up`, `down`, `status`) with configurable YAML changelog directories, explicit or DSN-inferred dialect resolution, and project-driver harness execution.
 
 ## [0.2.1] - 2026-12-16
 

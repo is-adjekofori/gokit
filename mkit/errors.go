@@ -36,4 +36,18 @@ var (
 	// ErrMigrationFailed is returned by [Runner] when executing generated SQL
 	// against the database fails.
 	ErrMigrationFailed = errors.New("mkit: migration failed")
+
+	// ErrNotSynced is wrapped by [*SyncError] when [Runner.CheckSync] or
+	// [Runner.CheckDBSync] detects any discrepancy across the database tracking
+	// table, stored YAML changelogs, or registered Go models.
+	ErrNotSynced = errors.New("mkit: schema and migrations are not synced")
+
+	// ErrPendingMigrations is wrapped by [*SyncError] when one or more stored
+	// YAML changelogs have not yet been applied to the database.
+	ErrPendingMigrations = errors.New("mkit: pending unapplied migrations")
+
+	// ErrSchemaDrift is returned by [DriftReport.Err] and wrapped by [*SyncError]
+	// when registered Go [Migrator] models differ from the schema replayed from
+	// stored YAML changelogs.
+	ErrSchemaDrift = errors.New("mkit: schema drift detected between changelogs and models")
 )

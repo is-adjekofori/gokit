@@ -20,8 +20,19 @@ func setupSampleProject(t *testing.T) string {
 		t.Fatalf("resolve repo root: %v", err)
 	}
 
+	goDirective := "go 1.26.0"
+	if rootMod, err := os.ReadFile(filepath.Join(repoRoot, "go.mod")); err == nil {
+		for line := range strings.SplitSeq(string(rootMod), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "go ") {
+				goDirective = trimmed
+				break
+			}
+		}
+	}
+
 	projDir := t.TempDir()
-	goMod := "module example.com/sampleapp\n\ngo 1.26.0\n\n" +
+	goMod := "module example.com/sampleapp\n\n" + goDirective + "\n\n" +
 		"require (\n" +
 		"\tgithub.com/is-adjekofori/gokit v0.0.0\n" +
 		"\tgithub.com/mattn/go-sqlite3 v1.14.53\n" +
@@ -389,5 +400,136 @@ func TestCLI_InitDefaultPackagesIsCWD(t *testing.T) {
 	}
 	if len(cfg.Packages) != 1 || cfg.Packages[0] != "." {
 		t.Fatalf("default Packages = %v, want [\".\"]", cfg.Packages)
+	}
+}
+
+func TestCLI_CheckOfflineAndDB(t *testing.T) {
+	projDir := setupSampleProject(t)
+
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"init", "--dir", "./migrations", "--pkg", "./internal/domain/..."}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mkit init: %v\nstderr: %s", err, stderr.String())
+	}
+
+	// 1. Before generating any changelogs, offline `mkit check` must fail with drift.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"check"}, projDir, strings.NewReader(""), &stdout, &stderr); err == nil {
+		t.Fatalf("expected mkit check to fail before generate; stdout=%s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), `table "users" exists in models`) {
+		t.Fatalf("unexpected drift output before generate:\n%s", stderr.String())
+	}
+
+	// 2. Generate initial changelog -> offline `mkit check` now passes!
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"generate", "init"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mkit generate init: %v\nstderr: %s", err, stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"check"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("expected mkit check to pass after generate: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "OK: models match 1 changelog(s)") {
+		t.Fatalf("unexpected check OK output:\n%s", stdout.String())
+	}
+
+	// 3. `mkit check --db` fails before `mkit up` (pending migration).
+	dbPath := filepath.Join(projDir, "check.db")
+	t.Setenv("TEST_CHECK_DSN", dbPath)
+	dbFlagsArgs := []string{
+		"--dsn-env", "TEST_CHECK_DSN",
+		"--driver-import", "github.com/mattn/go-sqlite3",
+		"--dialect-import", "example.com/sampleapp/internal/sqlitedialect",
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"check", "--db"}, dbFlagsArgs...), projDir, strings.NewReader(""), &stdout, &stderr); err == nil {
+		t.Fatalf("expected mkit check --db to fail when migration is pending; stdout=%s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "pending migrations (1): 0001_init") {
+		t.Fatalf("expected pending migrations report, got:\n%s", stderr.String())
+	}
+
+	// 4. Apply migrations -> `mkit check --db` passes!
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"up"}, dbFlagsArgs...), projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mkit up: %v\nstderr: %s", err, stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"check", "--db"}, dbFlagsArgs...), projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("expected mkit check --db to pass after up: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "OK: database, changelogs, and 2 model(s) are in sync.") {
+		t.Fatalf("unexpected check --db OK output:\n%s", stdout.String())
+	}
+
+	// 5. Edit User model without generating a changelog:
+	// both offline `mkit check --verbose` and `mkit check --db` must catch the drift!
+	userPath := filepath.Join(projDir, "internal", "domain", "user.go")
+	origUser, err := os.ReadFile(userPath)
+	if err != nil {
+		t.Fatalf("read user.go: %v", err)
+	}
+	editedUser := strings.Replace(string(origUser), `t.StringColumn("bio")`, "t.StringColumn(\"bio\")\n\tt.StringColumn(\"phone\").MaxLen(32)", 1)
+	if err := os.WriteFile(userPath, []byte(editedUser), 0o644); err != nil {
+		t.Fatalf("edit user.go: %v", err)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"check", "--verbose"}, projDir, strings.NewReader(""), &stdout, &stderr); err == nil {
+		t.Fatal("expected mkit check --verbose to fail on model edit")
+	}
+	if !strings.Contains(stderr.String(), `column "phone" (string(32)) exists in models`) ||
+		!strings.Contains(stderr.String(), "type: add_column") {
+		t.Fatalf("unexpected verbose check output:\n%s", stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"check", "--db"}, dbFlagsArgs...), projDir, strings.NewReader(""), &stdout, &stderr); err == nil {
+		t.Fatal("expected mkit check --db to fail on model drift")
+	}
+	if !strings.Contains(stderr.String(), `column "phone"`) {
+		t.Fatalf("expected phone drift in check --db output:\n%s", stderr.String())
+	}
+
+	// 6. Restore user.go and hand-edit applied 0001_init.yml (max_len: 255 -> 120):
+	// offline check catches drift; --db check catches BOTH checksum mismatch AND model drift!
+	if err := os.WriteFile(userPath, origUser, 0o644); err != nil {
+		t.Fatalf("restore user.go: %v", err)
+	}
+	migPath := filepath.Join(projDir, "migrations", "0001_init.yml")
+	migBytes, err := os.ReadFile(migPath)
+	if err != nil {
+		t.Fatalf("read 0001_init.yml: %v", err)
+	}
+	if err := os.WriteFile(migPath, []byte(strings.Replace(string(migBytes), "max_len: 255", "max_len: 120", 1)), 0o644); err != nil {
+		t.Fatalf("tamper 0001_init.yml: %v", err)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"check"}, projDir, strings.NewReader(""), &stdout, &stderr); err == nil {
+		t.Fatal("expected offline mkit check to catch hand-edited YAML drift")
+	}
+	if !strings.Contains(stderr.String(), "max_len: 120 -> 255") {
+		t.Fatalf("expected max_len: 120 -> 255 in offline check:\n%s", stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"check", "--db"}, dbFlagsArgs...), projDir, strings.NewReader(""), &stdout, &stderr); err == nil {
+		t.Fatal("expected mkit check --db to catch checksum mismatch + drift")
+	}
+	if !strings.Contains(stderr.String(), "checksum mismatches (1): 0001_init") ||
+		!strings.Contains(stderr.String(), "max_len: 120 -> 255") {
+		t.Fatalf("expected both checksum mismatch and model drift in check --db:\n%s", stderr.String())
 	}
 }
