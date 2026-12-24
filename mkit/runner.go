@@ -15,6 +15,30 @@ import (
 // to record applied migration versions and checksums.
 const DefaultMigrationsTable = "mkit_migrations"
 
+// MigrationsTableSchema returns the canonical [*Table] definition for mkit's
+// migration tracking table. If tableName is empty, [DefaultMigrationsTable] is
+// used. [Runner] renders this table through [Dialect.RenderUp] lazily when
+// applying the first pending migration to a fresh database so mkit remains the
+// single source of truth for the tracking table's columns and types across all
+// dialects.
+func MigrationsTableSchema(tableName string) *Table {
+	name := strings.TrimSpace(tableName)
+	if name == "" {
+		name = DefaultMigrationsTable
+	}
+	tb := &TableBuilder{}
+	tb.TableName(name)
+	tb.StringColumn("version").MaxLen(255).PrimaryKey().NotNull()
+	tb.StringColumn("name").MaxLen(255).NotNull()
+	tb.StringColumn("checksum").MaxLen(128).NotNull()
+	tb.DateTimeColumn("applied_at").NotNull()
+	tbl, err := tb.build()
+	if err != nil {
+		panic(fmt.Sprintf("mkit: invalid canonical migrations table schema: %v", err))
+	}
+	return tbl
+}
+
 // RunnerConfig configures a [Runner] that applies and rolls back YAML
 // changelogs by generating vendor-specific SQL on the fly.
 type RunnerConfig struct {
@@ -58,14 +82,6 @@ type MigrationStatus struct {
 	Name      string
 	State     MigrationState
 	AppliedAt *time.Time
-}
-
-// RenderedMigration holds the SQL statements generated on the fly for a
-// migration by [Runner.PreviewUp] or [Runner.PreviewDown].
-type RenderedMigration struct {
-	Version    string
-	Name       string
-	Statements []string
 }
 
 // Runner executes YAML changelogs against a [sql.DB] by rendering upward and
@@ -127,9 +143,12 @@ func (r *Runner) UpN(ctx context.Context, steps int) ([]AppliedMigration, error)
 }
 
 func (r *Runner) up(ctx context.Context, limit int) ([]AppliedMigration, error) {
-	files, appliedMap, appliedCount, err := r.loadVerifiedHistory(ctx)
+	files, appliedCount, tableExists, err := r.loadVerifiedHistory(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if appliedCount >= len(files) {
+		return nil, nil
 	}
 
 	// Reconstruct the schema state after all currently-applied migrations.
@@ -147,8 +166,13 @@ func (r *Runner) up(ctx context.Context, limit int) ([]AppliedMigration, error) 
 			break
 		}
 		f := files[i]
-		if _, already := appliedMap[f.Version]; already {
-			continue
+
+		var bootstrapStmts []string
+		if !tableExists {
+			bootstrapStmts, err = r.renderCreateTrackingTable()
+			if err != nil {
+				return applied, fmt.Errorf("mkit: render tracking table %q: %w", r.tableName, err)
+			}
 		}
 
 		stmts, err := r.dialect.RenderUp(f.Changelog, schema)
@@ -160,10 +184,11 @@ func (r *Runner) up(ctx context.Context, limit int) ([]AppliedMigration, error) 
 			return applied, fmt.Errorf("mkit: validate %s (%s): %w", f.Version, f.Name, err)
 		}
 
-		if err := r.execUpTx(ctx, f, stmts); err != nil {
+		if err := r.execUpTx(ctx, f, bootstrapStmts, stmts); err != nil {
 			return applied, err
 		}
 
+		tableExists = true
 		schema = nextSchema
 		applied = append(applied, AppliedMigration{
 			Version:    f.Version,
@@ -180,17 +205,21 @@ func (r *Runner) up(ctx context.Context, limit int) ([]AppliedMigration, error) 
 // migration, downward SQL is inferred on the fly via [Dialect.RenderDown] using
 // the schema state immediately preceding that migration, and executed together
 // with the tracking-table delete inside a single database transaction.
+//
+// If no migrations have been applied (whether the tracking table does not yet
+// exist or contains zero rows), Down returns [ErrNoAppliedMigrations] without
+// mutating the database.
 func (r *Runner) Down(ctx context.Context, steps int) ([]AppliedMigration, error) {
 	if steps <= 0 {
 		return nil, fmt.Errorf("%w: steps must be greater than 0", ErrInvalidOperation)
 	}
 
-	files, _, appliedCount, err := r.loadVerifiedHistory(ctx)
+	files, appliedCount, _, err := r.loadVerifiedHistory(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if appliedCount == 0 {
-		return nil, nil
+		return nil, fmt.Errorf("%w: nothing to roll back", ErrNoAppliedMigrations)
 	}
 
 	// Replay applied migrations while capturing the schema state before each step.
@@ -229,15 +258,15 @@ func (r *Runner) Down(ctx context.Context, steps int) ([]AppliedMigration, error
 // Status returns the current status of every changelog file in FS and any
 // recorded rows in the database tracking table (including checksum mismatches
 // and missing files).
+//
+// Status is strictly read-only: if the tracking table does not yet exist, it is
+// not created and all changelog files in FS are reported as [StatePending].
 func (r *Runner) Status(ctx context.Context) ([]MigrationStatus, error) {
-	if err := r.ensureMigrationsTable(ctx); err != nil {
-		return nil, err
-	}
 	files, err := LoadChangelogs(r.fsys)
 	if err != nil {
 		return nil, err
 	}
-	appliedRows, err := r.loadAppliedRows(ctx)
+	appliedRows, _, err := r.loadAppliedRowsIfExists(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -293,82 +322,13 @@ func (r *Runner) Status(ctx context.Context) ([]MigrationStatus, error) {
 	return statuses, nil
 }
 
-// PreviewUp returns the SQL statements that [Runner.Up] would execute for all
-// currently pending migrations without executing any migration SQL.
-func (r *Runner) PreviewUp(ctx context.Context) ([]RenderedMigration, error) {
-	files, _, appliedCount, err := r.loadVerifiedHistory(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	schema := &Schema{Version: SchemaVersion}
-	for i := 0; i < appliedCount; i++ {
-		schema, err = Apply(schema, files[i].Changelog)
-		if err != nil {
-			return nil, fmt.Errorf("mkit: replay applied version %q (%s): %w", files[i].Version, files[i].Name, err)
-		}
-	}
-
-	var out []RenderedMigration
-	for i := appliedCount; i < len(files); i++ {
-		f := files[i]
-		stmts, err := r.dialect.RenderUp(f.Changelog, schema)
-		if err != nil {
-			return nil, fmt.Errorf("mkit: render up %s (%s): %w", f.Version, f.Name, err)
-		}
-		schema, err = Apply(schema, f.Changelog)
-		if err != nil {
-			return nil, fmt.Errorf("mkit: validate %s (%s): %w", f.Version, f.Name, err)
-		}
-		out = append(out, RenderedMigration{
-			Version:    f.Version,
-			Name:       f.Name,
-			Statements: stmts,
-		})
-	}
-	return out, nil
-}
-
-// PreviewDown returns the inferred rollback SQL statements that [Runner.Down]
-// would execute for the last steps applied migrations without mutating the DB.
-func (r *Runner) PreviewDown(ctx context.Context, steps int) ([]RenderedMigration, error) {
-	if steps <= 0 {
-		return nil, fmt.Errorf("%w: steps must be greater than 0", ErrInvalidOperation)
-	}
-
-	files, _, appliedCount, err := r.loadVerifiedHistory(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if appliedCount == 0 {
-		return nil, nil
-	}
-
-	prevSchemas := make([]*Schema, appliedCount)
-	schema := &Schema{Version: SchemaVersion}
-	for i := 0; i < appliedCount; i++ {
-		prevSchemas[i] = cloneSchema(schema)
-		schema, err = Apply(schema, files[i].Changelog)
-		if err != nil {
-			return nil, fmt.Errorf("mkit: replay applied version %q (%s): %w", files[i].Version, files[i].Name, err)
-		}
-	}
-
-	count := min(steps, appliedCount)
-	out := make([]RenderedMigration, 0, count)
-	for i := appliedCount - 1; i >= appliedCount-count; i-- {
-		f := files[i]
-		stmts, err := r.dialect.RenderDown(f.Changelog, prevSchemas[i])
-		if err != nil {
-			return nil, fmt.Errorf("mkit: render down %s (%s): %w", f.Version, f.Name, err)
-		}
-		out = append(out, RenderedMigration{
-			Version:    f.Version,
-			Name:       f.Name,
-			Statements: stmts,
-		})
-	}
-	return out, nil
+// Preview renders both the upward and inferred downward SQL statements for the
+// given changelog version from the runner's changelog filesystem using its
+// configured [Dialect]. Preview is completely offline and never queries or
+// mutates the database. Returns an error wrapping [ErrMissingChangelog] if
+// version does not exist.
+func (r *Runner) Preview(version string) (*MigrationPreview, error) {
+	return Preview(r.fsys, r.dialect, version)
 }
 
 // ---------- internal DB & verification helpers ----------
@@ -380,12 +340,40 @@ type appliedRow struct {
 	appliedAt time.Time
 }
 
-func (r *Runner) ensureMigrationsTable(ctx context.Context) error {
-	ddl := r.dialect.CreateMigrationsTableSQL(r.tableName)
-	if _, err := r.db.ExecContext(ctx, ddl); err != nil {
-		return fmt.Errorf("%w: ensure tracking table %q: %v", ErrMigrationFailed, r.tableName, err)
+func (r *Runner) renderCreateTrackingTable() ([]string, error) {
+	tbl := MigrationsTableSchema(r.tableName)
+	cl := &Changelog{
+		Version: ChangelogVersion,
+		Operations: []Operation{{
+			Type:     OpCreateTable,
+			Table:    tbl.Name,
+			TableDef: tbl,
+		}},
 	}
-	return nil
+	stmts, err := r.dialect.RenderUp(cl, &Schema{Version: SchemaVersion})
+	if err != nil {
+		return nil, err
+	}
+	if len(stmts) == 0 {
+		return nil, fmt.Errorf("%w: dialect %q produced no SQL for tracking table %q", ErrMigrationFailed, r.dialect.Name(), r.tableName)
+	}
+	return stmts, nil
+}
+
+func (r *Runner) loadAppliedRowsIfExists(ctx context.Context) ([]appliedRow, bool, error) {
+	query, args := r.dialect.TableExistsQuery(r.tableName)
+	var exists bool
+	if err := r.db.QueryRowContext(ctx, query, args...).Scan(&exists); err != nil {
+		return nil, false, fmt.Errorf("%w: check tracking table %q: %v", ErrMigrationFailed, r.tableName, err)
+	}
+	if !exists {
+		return nil, false, nil
+	}
+	rows, err := r.loadAppliedRows(ctx)
+	if err != nil {
+		return nil, true, err
+	}
+	return rows, true, nil
 }
 
 func (r *Runner) loadAppliedRows(ctx context.Context) ([]appliedRow, error) {
@@ -429,36 +417,14 @@ func (r *Runner) loadAppliedRows(ctx context.Context) ([]appliedRow, error) {
 	return out, nil
 }
 
-// loadAppliedRowsReadFirst attempts a read-only SELECT against the tracking
-// table first so startup sync checks succeed under least-privilege database
-// roles without DDL permissions. If the initial query fails (for example on a
-// fresh database where the tracking table does not yet exist), it falls back to
-// ensuring the tracking table and retrying.
-func (r *Runner) loadAppliedRowsReadFirst(ctx context.Context) ([]appliedRow, error) {
-	rows, err := r.loadAppliedRows(ctx)
-	if err == nil {
-		return rows, nil
-	}
-	if ctx.Err() != nil {
-		return nil, err
-	}
-	if ensureErr := r.ensureMigrationsTable(ctx); ensureErr != nil {
-		return nil, fmt.Errorf("%w (creating tracking table %q also failed: %v)", err, r.tableName, ensureErr)
-	}
-	return r.loadAppliedRows(ctx)
-}
-
-func (r *Runner) loadVerifiedHistory(ctx context.Context) (files []*ChangelogFile, appliedByVer map[string]appliedRow, appliedCount int, err error) {
-	if err = r.ensureMigrationsTable(ctx); err != nil {
-		return nil, nil, 0, err
-	}
+func (r *Runner) loadVerifiedHistory(ctx context.Context) (files []*ChangelogFile, appliedCount int, tableExists bool, err error) {
 	files, err = LoadChangelogs(r.fsys)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, 0, false, err
 	}
-	appliedRows, err := r.loadAppliedRows(ctx)
+	appliedRows, tableExists, err := r.loadAppliedRowsIfExists(ctx)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, 0, tableExists, err
 	}
 
 	filesByVer := make(map[string]*ChangelogFile, len(files))
@@ -466,14 +432,14 @@ func (r *Runner) loadVerifiedHistory(ctx context.Context) (files []*ChangelogFil
 		filesByVer[f.Version] = f
 	}
 
-	appliedByVer = make(map[string]appliedRow, len(appliedRows))
+	appliedByVer := make(map[string]appliedRow, len(appliedRows))
 	for _, row := range appliedRows {
 		f, ok := filesByVer[row.version]
 		if !ok {
-			return nil, nil, 0, fmt.Errorf("%w: applied version %q (%s) is not present in changelog filesystem", ErrMissingChangelog, row.version, row.name)
+			return nil, 0, tableExists, fmt.Errorf("%w: applied version %q (%s) is not present in changelog filesystem", ErrMissingChangelog, row.version, row.name)
 		}
 		if f.Checksum != row.checksum {
-			return nil, nil, 0, fmt.Errorf("%w: version %q (%s) changed after being applied", ErrChecksumMismatch, row.version, row.name)
+			return nil, 0, tableExists, fmt.Errorf("%w: version %q (%s) changed after being applied", ErrChecksumMismatch, row.version, row.name)
 		}
 		appliedByVer[row.version] = row
 	}
@@ -484,7 +450,7 @@ func (r *Runner) loadVerifiedHistory(ctx context.Context) (files []*ChangelogFil
 	for _, f := range files {
 		if _, applied := appliedByVer[f.Version]; applied {
 			if sawPending {
-				return nil, nil, 0, fmt.Errorf("%w: out-of-order migration history: applied version %q appears after a pending migration", ErrMigrationFailed, f.Version)
+				return nil, 0, tableExists, fmt.Errorf("%w: out-of-order migration history: applied version %q appears after a pending migration", ErrMigrationFailed, f.Version)
 			}
 			appliedCount++
 		} else {
@@ -492,15 +458,21 @@ func (r *Runner) loadVerifiedHistory(ctx context.Context) (files []*ChangelogFil
 		}
 	}
 
-	return files, appliedByVer, appliedCount, nil
+	return files, appliedCount, tableExists, nil
 }
 
-func (r *Runner) execUpTx(ctx context.Context, f *ChangelogFile, stmts []string) error {
+func (r *Runner) execUpTx(ctx context.Context, f *ChangelogFile, bootstrapStmts, stmts []string) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("%w: begin tx for %s (%s): %v", ErrMigrationFailed, f.Version, f.Name, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	for i, stmt := range bootstrapStmts {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("%w: create tracking table %q statement #%d: %v\nSQL:\n%s", ErrMigrationFailed, r.tableName, i+1, err, stmt)
+		}
+	}
 
 	for i, stmt := range stmts {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {

@@ -25,9 +25,10 @@ type Dialect interface {
 	Placeholder(index int) string
 	// ColumnTypeSQL returns the vendor-specific SQL type expression for col.
 	ColumnTypeSQL(col *Column) (string, error)
-	// CreateMigrationsTableSQL returns the idempotent DDL statement that creates
-	// the migration tracking table if it does not already exist.
-	CreateMigrationsTableSQL(tableName string) string
+	// TableExistsQuery returns a read-only SQL query and bind arguments that
+	// yields a single boolean row (or 0/1 integer) indicating whether tableName
+	// exists in the current database/schema.
+	TableExistsQuery(tableName string) (query string, args []any)
 	// RenderUp translates an upward Changelog into vendor-specific SQL
 	// statements given the schema state prior to applying cl.
 	RenderUp(cl *Changelog, prev *Schema) ([]string, error)

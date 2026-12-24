@@ -156,7 +156,7 @@ func (r *Runner) inspectDBSync(ctx context.Context) ([]*ChangelogFile, *SyncErro
 	if err != nil {
 		return nil, nil, err
 	}
-	appliedRows, err := r.loadAppliedRowsReadFirst(ctx)
+	appliedRows, _, err := r.loadAppliedRowsIfExists(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

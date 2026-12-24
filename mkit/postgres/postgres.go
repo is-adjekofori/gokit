@@ -60,19 +60,9 @@ func (dialect) Placeholder(index int) string {
 	return fmt.Sprintf("$%d", index)
 }
 
-func (d dialect) CreateMigrationsTableSQL(tableName string) string {
-	tblQ := d.QuoteIdent(tableName)
-	pkQ := d.QuoteIdent(pkName(tableName))
-	return fmt.Sprintf(
-		"CREATE TABLE IF NOT EXISTS %s (\n"+
-			"    \"version\" TEXT NOT NULL,\n"+
-			"    \"name\" TEXT NOT NULL,\n"+
-			"    \"checksum\" TEXT NOT NULL,\n"+
-			"    \"applied_at\" TIMESTAMPTZ NOT NULL DEFAULT now(),\n"+
-			"    CONSTRAINT %s PRIMARY KEY (\"version\")\n"+
-			");",
-		tblQ, pkQ,
-	)
+func (d dialect) TableExistsQuery(tableName string) (string, []any) {
+	return `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1);`,
+		[]any{tableName}
 }
 
 func (dialect) ColumnTypeSQL(col *mkit.Column) (string, error) {

@@ -222,4 +222,23 @@ func TestCheckDrift_MapFS(t *testing.T) {
 	if report.HasDrift() {
 		t.Fatalf("expected no drift on MapFS, got:\n%s", report.String())
 	}
+
+	// Verify CheckDriftSchema against round-tripped schema YAML (clean & drifted).
+	schemaYAML, err := mkit.MarshalSchema(schema)
+	if err != nil {
+		t.Fatalf("MarshalSchema: %v", err)
+	}
+	parsed, err := mkit.UnmarshalSchema(schemaYAML)
+	if err != nil {
+		t.Fatalf("UnmarshalSchema: %v", err)
+	}
+	sReport, err := mkit.CheckDriftSchema(fsys, parsed)
+	if err != nil || sReport.HasDrift() {
+		t.Fatalf("CheckDriftSchema clean = (%v, %v), want no drift", sReport, err)
+	}
+	parsed.Tables[0].Columns = append(parsed.Tables[0].Columns, &mkit.Column{Name: "extra", Type: mkit.TypeString})
+	sReport, err = mkit.CheckDriftSchema(fsys, parsed)
+	if err != nil || !sReport.HasDrift() || !strings.Contains(sReport.String(), `column "extra"`) {
+		t.Fatalf("CheckDriftSchema drifted = (%v, %v), want extra column drift", sReport, err)
+	}
 }

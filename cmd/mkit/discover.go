@@ -21,9 +21,7 @@ const mkitImportPath = "github.com/is-adjekofori/gokit/mkit"
 // DiscoveredModel identifies an exported struct type implementing mkit.Migrator.
 type DiscoveredModel struct {
 	ImportPath string
-	PkgName    string
 	TypeName   string
-	File       string
 }
 
 // DiscoverResult holds the project's module root, discovered models, and any
@@ -132,7 +130,6 @@ func listPackages(workDir string, patterns []string) ([]goListPackage, error) {
 }
 
 type parsedFileInfo struct {
-	path        string
 	astFile     *ast.File
 	mkitAliases map[string]bool
 	dotImport   bool
@@ -171,7 +168,6 @@ func scanPackage(pkg goListPackage) ([]DiscoveredModel, []string, error) {
 		aliases, dotImport := findMkitImportAliases(af)
 		if len(aliases) > 0 || dotImport {
 			parsedFiles = append(parsedFiles, parsedFileInfo{
-				path:        fullPath,
 				astFile:     af,
 				mkitAliases: aliases,
 				dotImport:   dotImport,
@@ -205,9 +201,7 @@ func scanPackage(pkg goListPackage) ([]DiscoveredModel, []string, error) {
 			}
 			models = append(models, DiscoveredModel{
 				ImportPath: pkg.ImportPath,
-				PkgName:    pkg.Name,
 				TypeName:   recvName,
-				File:       pf.path,
 			})
 		}
 	}

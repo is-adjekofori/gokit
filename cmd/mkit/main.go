@@ -15,6 +15,7 @@ import (
 
 	"github.com/is-adjekofori/gokit/mkit"
 	_ "github.com/is-adjekofori/gokit/mkit/postgres"
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 func main() {
@@ -83,7 +84,7 @@ Commands:
   init                Create a starter mkit.config.yml config and migrations directory
   generate <name>     Scan packages, diff against YAML changelogs, and write a new changelog
                       (aliases: gen, diff)
-  preview [version]   Render on-the-fly SQL from stored YAML changelogs (requires --dialect or --dsn)
+  preview <version>   Render UP SQL for a changelog version (add --down to include inferred DOWN SQL)
   inspect             List discovered Migrator models and print the collected schema YAML
   check               Verify models match stored YAML changelogs (add --db to also verify the database)
   up                  Apply pending YAML changelogs to the database on the fly
@@ -221,9 +222,9 @@ func runPreview(args []string, workDir string, stdout, stderr io.Writer) error {
 		cfgPath     = fs.String("config", "", "Path to mkit config file (default mkit.config.yml)")
 		dirFlag     = fs.String("dir", "", "Directory containing YAML changelogs (overrides mkit.config.yml)")
 		dialectFlag = fs.String("dialect", "", "Explicit SQL dialect to render with (overrides mkit.config.yml)")
-		dsnFlag     = fs.String("dsn", "", "Optional DSN used to infer the SQL dialect when --dialect is omitted")
-		dsnEnvFlag  = fs.String("dsn-env", "", "Optional env var holding DSN used to infer the SQL dialect")
-		down        = fs.Bool("down", false, "Render inferred downward (rollback) SQL instead of upward SQL")
+		// dsnFlag     = fs.String("dsn", "", "Optional DSN used to infer the SQL dialect when --dialect is omitted")
+		// dsnEnvFlag  = fs.String("dsn-env", "", "Optional env var holding DSN used to infer the SQL dialect")
+		down        = fs.Bool("down", false, "Also include inferred downward (rollback) SQL alongside upward SQL")
 	)
 	reordered := reorderFlagsBeforePositional(args, map[string]bool{
 		"config": true, "dir": true, "dialect": true, "dsn": true, "dsn-env": true,
@@ -232,13 +233,10 @@ func runPreview(args []string, workDir string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	var targetVersion string
-	if fs.NArg() > 1 {
-		return errors.New("preview accepts at most one optional version argument")
+	if fs.NArg() != 1 {
+		return errors.New("preview requires a changelog version, e.g.: mkit preview 0001")
 	}
-	if fs.NArg() == 1 {
-		targetVersion = strings.TrimSpace(fs.Arg(0))
-	}
+	targetVersion := strings.TrimSpace(fs.Arg(0))
 
 	cfg, err := loadConfig(workDir, *cfgPath, *cfgPath != "")
 	if err != nil {
@@ -250,71 +248,40 @@ func runPreview(args []string, workDir string, stdout, stderr io.Writer) error {
 	if *dialectFlag != "" {
 		cfg.Dialect = *dialectFlag
 	}
-	if *dsnEnvFlag != "" {
-		cfg.DSNEnv = *dsnEnvFlag
-	}
+	// if *dsnEnvFlag != "" {
+	// 	cfg.DSNEnv = *dsnEnvFlag
+	// }
 
-	dsn := strings.TrimSpace(*dsnFlag)
-	if dsn == "" && cfg.DSNEnv != "" {
-		dsn = strings.TrimSpace(os.Getenv(cfg.DSNEnv))
-	}
+	// dsn := strings.TrimSpace(*dsnFlag)
+	// if dsn == "" && cfg.DSNEnv != "" {
+	// 	dsn = strings.TrimSpace(os.Getenv(cfg.DSNEnv))
+	// }
 
-	dialectName, err := resolveDialectName(cfg.Dialect, dsn)
-	if err != nil {
-		return err
-	}
-	dialect, err := mkit.DialectByName(dialectName)
+	// dialectName, err := resolveDialectName(cfg.Dialect, dsn)
+	// if err != nil {
+	// 	return err
+	// }
+	dialect, err := mkit.DialectByName(*dialectFlag)
 	if err != nil {
 		return err
 	}
 
 	migDir := resolvePath(workDir, cfg.MigrationsDir)
-	files, err := mkit.LoadChangelogs(os.DirFS(migDir))
+	preview, err := mkit.PreviewDir(migDir, dialect, targetVersion)
 	if err != nil {
 		return err
 	}
-	if len(files) == 0 {
-		fmt.Fprintf(stdout, "No YAML changelogs found in %s\n", cfg.MigrationsDir)
-		return nil
-	}
 
-	schema := &mkit.Schema{Version: mkit.SchemaVersion}
-	found := false
-	direction := "UP"
+	fmt.Fprintf(stdout, "-- [UP] %s (%s)\n", preview.Filename, dialect.Name())
+	for _, stmt := range preview.Up {
+		fmt.Fprintln(stdout, stmt)
+	}
 	if *down {
-		direction = "DOWN"
-	}
-
-	for _, f := range files {
-		prev := schema
-		next, err := mkit.Apply(prev, f.Changelog)
-		if err != nil {
-			return fmt.Errorf("%s: %w", f.Filename, err)
+		fmt.Fprintln(stdout)
+		fmt.Fprintf(stdout, "-- [DOWN] %s (%s)\n", preview.Filename, dialect.Name())
+		for _, stmt := range preview.Down {
+			fmt.Fprintln(stdout, stmt)
 		}
-
-		if targetVersion == "" || f.Version == targetVersion {
-			found = true
-			var stmts []string
-			if *down {
-				stmts, err = dialect.RenderDown(f.Changelog, prev)
-			} else {
-				stmts, err = dialect.RenderUp(f.Changelog, prev)
-			}
-			if err != nil {
-				return fmt.Errorf("render %s for %s: %w", direction, f.Filename, err)
-			}
-
-			fmt.Fprintf(stdout, "-- [%s] %s (%s)\n", direction, f.Filename, dialect.Name())
-			for _, stmt := range stmts {
-				fmt.Fprintln(stdout, stmt)
-			}
-			fmt.Fprintln(stdout)
-		}
-		schema = next
-	}
-
-	if targetVersion != "" && !found {
-		return fmt.Errorf("changelog version %q not found in %s", targetVersion, cfg.MigrationsDir)
 	}
 	return nil
 }
@@ -415,19 +382,22 @@ func runCheck(args []string, workDir string, stdout, stderr io.Writer) error {
 		}, strings.NewReader(""), stdout, stderr)
 	}
 
-	_, dbOpts, err := resolveDBHarnessOptions(workDir, "check", 0, f)
+	plan, err := resolveDBExecution(workDir, "check", 0, f)
 	if err != nil {
 		return err
 	}
+	if !plan.UseHarness {
+		return runDirectCheckDB(workDir, disc, plan.Direct, *verbose, stdout, stderr)
+	}
 
 	return runCheckDBHarness(workDir, disc, checkDBHarnessOptions{
-		MigrationsDir: dbOpts.MigrationsDir,
-		DialectName:   dbOpts.DialectName,
-		DialectImport: dbOpts.DialectImport,
-		DriverName:    dbOpts.DriverName,
-		DriverImport:  dbOpts.DriverImport,
-		TableName:     dbOpts.TableName,
-		DSN:           dbOpts.DSN,
+		MigrationsDir: plan.Harness.MigrationsDir,
+		DialectName:   plan.Harness.DialectName,
+		DialectImport: plan.Harness.DialectImport,
+		DriverName:    plan.Harness.DriverName,
+		DriverImport:  plan.Harness.DriverImport,
+		TableName:     plan.Harness.TableName,
+		DSN:           plan.Harness.DSN,
 		Verbose:       *verbose,
 	}, stdout, stderr)
 }
@@ -448,11 +418,11 @@ func registerDBFlags(fs *flag.FlagSet, f *dbFlags) {
 	fs.StringVar(&f.cfgPath, "config", "", "Path to mkit config file (default mkit.config.yml)")
 	fs.StringVar(&f.dir, "dir", "", "Directory containing YAML changelogs (overrides mkit.config.yml)")
 	fs.StringVar(&f.dialect, "dialect", "", "Explicit SQL dialect (overrides DSN inference and mkit.config.yml)")
-	fs.StringVar(&f.dialectImport, "dialect-import", "", "Go import path for a custom dialect package")
-	fs.StringVar(&f.dsn, "dsn", "", "Database DSN (overrides dsn_env; passed to runner via env var)")
+	fs.StringVar(&f.dialectImport, "dialect-import", "", "Optional Go import path for a custom dialect package")
+	fs.StringVar(&f.dsn, "dsn", "", "Database DSN (overrides dsn_env)")
 	fs.StringVar(&f.dsnEnv, "dsn-env", "", "Environment variable holding the database DSN (overrides mkit.config.yml)")
-	fs.StringVar(&f.driver, "driver", "", "Registered database/sql driver name (inferred for common drivers)")
-	fs.StringVar(&f.driverImport, "driver-import", "", "Go import path of the database/sql driver package")
+	fs.StringVar(&f.driver, "driver", "", "Optional database/sql driver name (inferred automatically for built-in dialects and common drivers)")
+	fs.StringVar(&f.driverImport, "driver-import", "", "Optional Go import path for a custom database/sql driver (not needed for built-in dialects like postgres)")
 	fs.StringVar(&f.tableName, "table", "", "Version-tracking table name (default mkit_migrations)")
 }
 
@@ -460,74 +430,6 @@ var dbValueFlags = map[string]bool{
 	"config": true, "dir": true, "dialect": true, "dialect-import": true,
 	"dsn": true, "dsn-env": true, "driver": true, "driver-import": true,
 	"table": true, "steps": true,
-}
-
-func resolveDBHarnessOptions(workDir, action string, steps int, f dbFlags) (moduleDir string, opts dbHarnessOptions, err error) {
-	cfg, err := loadConfig(workDir, f.cfgPath, f.cfgPath != "")
-	if err != nil {
-		return "", dbHarnessOptions{}, err
-	}
-	if f.dir != "" {
-		cfg.MigrationsDir = f.dir
-	}
-	if f.dialect != "" {
-		cfg.Dialect = f.dialect
-	}
-	if f.dialectImport != "" {
-		cfg.DialectImport = f.dialectImport
-	}
-	if f.dsnEnv != "" {
-		cfg.DSNEnv = f.dsnEnv
-	}
-	if f.driver != "" {
-		cfg.Driver = f.driver
-	}
-	if f.driverImport != "" {
-		cfg.DriverImport = f.driverImport
-	}
-	if f.tableName != "" {
-		cfg.TableName = f.tableName
-	}
-
-	dsn, err := resolveDSN(f.dsn, cfg.DSNEnv)
-	if err != nil {
-		return "", dbHarnessOptions{}, err
-	}
-
-	dialectName, err := resolveDialectName(cfg.Dialect, dsn)
-	if err != nil {
-		return "", dbHarnessOptions{}, err
-	}
-
-	dialectImport := resolveDialectImport(dialectName, cfg.DialectImport)
-	if dialectImport == "" {
-		return "", dbHarnessOptions{}, fmt.Errorf("no Go import path known for dialect %q (pass --dialect-import or set dialect_import in mkit.config.yml)", dialectName)
-	}
-
-	if cfg.DriverImport == "" {
-		return "", dbHarnessOptions{}, errors.New("driver_import is required (pass --driver-import or set driver_import in mkit.config.yml, e.g. github.com/jackc/pgx/v5/stdlib)")
-	}
-	driverName, err := inferDriverName(cfg.Driver, cfg.DriverImport)
-	if err != nil {
-		return "", dbHarnessOptions{}, err
-	}
-
-	modDir, err := findModuleDir(workDir)
-	if err != nil {
-		return "", dbHarnessOptions{}, err
-	}
-
-	return modDir, dbHarnessOptions{
-		Action:        action,
-		MigrationsDir: resolvePath(workDir, cfg.MigrationsDir),
-		DialectName:   dialectName,
-		DialectImport: dialectImport,
-		DriverName:    driverName,
-		DriverImport:  cfg.DriverImport,
-		TableName:     cfg.TableName,
-		Steps:         steps,
-		DSN:           dsn,
-	}, nil
 }
 
 func runUp(args []string, workDir string, stdout, stderr io.Writer) error {
@@ -546,11 +448,14 @@ func runUp(args []string, workDir string, stdout, stderr io.Writer) error {
 		return errors.New("steps must be >= 0")
 	}
 
-	modDir, opts, err := resolveDBHarnessOptions(workDir, "up", *steps, f)
+	plan, err := resolveDBExecution(workDir, "up", *steps, f)
 	if err != nil {
 		return err
 	}
-	return runDBHarness(workDir, modDir, opts, stdout, stderr)
+	if !plan.UseHarness {
+		return runDirectDB(plan.Direct, stdout)
+	}
+	return runDBHarness(workDir, plan.ModuleDir, plan.Harness, stdout, stderr)
 }
 
 func runDown(args []string, workDir string, stdout, stderr io.Writer) error {
@@ -575,11 +480,14 @@ func runDown(args []string, workDir string, stdout, stderr io.Writer) error {
 		steps = n
 	}
 
-	modDir, opts, err := resolveDBHarnessOptions(workDir, "down", steps, f)
+	plan, err := resolveDBExecution(workDir, "down", steps, f)
 	if err != nil {
 		return err
 	}
-	return runDBHarness(workDir, modDir, opts, stdout, stderr)
+	if !plan.UseHarness {
+		return runDirectDB(plan.Direct, stdout)
+	}
+	return runDBHarness(workDir, plan.ModuleDir, plan.Harness, stdout, stderr)
 }
 
 func runStatus(args []string, workDir string, stdout, stderr io.Writer) error {
@@ -592,11 +500,14 @@ func runStatus(args []string, workDir string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	modDir, opts, err := resolveDBHarnessOptions(workDir, "status", 0, f)
+	plan, err := resolveDBExecution(workDir, "status", 0, f)
 	if err != nil {
 		return err
 	}
-	return runDBHarness(workDir, modDir, opts, stdout, stderr)
+	if !plan.UseHarness {
+		return runDirectDB(plan.Direct, stdout)
+	}
+	return runDBHarness(workDir, plan.ModuleDir, plan.Harness, stdout, stderr)
 }
 
 func resolveDialectName(explicitDialect, dsn string) (string, error) {

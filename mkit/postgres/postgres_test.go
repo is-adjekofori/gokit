@@ -59,21 +59,40 @@ func TestInitRegistrationAndDSNInference(t *testing.T) {
 	}
 }
 
-func TestPlaceholderAndMigrationsTableSQL(t *testing.T) {
+func TestPlaceholderTableExistsAndMigrationsTableDDL(t *testing.T) {
 	pg := postgres.New()
 	if pg.Placeholder(1) != "$1" || pg.Placeholder(4) != "$4" {
 		t.Fatalf("unexpected placeholders: %q, %q", pg.Placeholder(1), pg.Placeholder(4))
 	}
-	ddl := pg.CreateMigrationsTableSQL(mkit.DefaultMigrationsTable)
-	want := `CREATE TABLE IF NOT EXISTS "mkit_migrations" (` + "\n" +
-		`    "version" TEXT NOT NULL,` + "\n" +
-		`    "name" TEXT NOT NULL,` + "\n" +
-		`    "checksum" TEXT NOT NULL,` + "\n" +
-		`    "applied_at" TIMESTAMPTZ NOT NULL DEFAULT now(),` + "\n" +
+
+	q, args := pg.TableExistsQuery(mkit.DefaultMigrationsTable)
+	wantQ := `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1);`
+	if q != wantQ || len(args) != 1 || args[0] != mkit.DefaultMigrationsTable {
+		t.Fatalf("TableExistsQuery = (%q, %v), want (%q, [%q])", q, args, wantQ, mkit.DefaultMigrationsTable)
+	}
+
+	tbl := mkit.MigrationsTableSchema(mkit.DefaultMigrationsTable)
+	cl := &mkit.Changelog{
+		Version: mkit.ChangelogVersion,
+		Operations: []mkit.Operation{{
+			Type:     mkit.OpCreateTable,
+			Table:    tbl.Name,
+			TableDef: tbl,
+		}},
+	}
+	stmts, err := pg.RenderUp(cl, &mkit.Schema{Version: mkit.SchemaVersion})
+	if err != nil {
+		t.Fatalf("RenderUp(MigrationsTableSchema) failed: %v", err)
+	}
+	want := `CREATE TABLE "mkit_migrations" (` + "\n" +
+		`    "version" VARCHAR(255) NOT NULL,` + "\n" +
+		`    "name" VARCHAR(255) NOT NULL,` + "\n" +
+		`    "checksum" VARCHAR(128) NOT NULL,` + "\n" +
+		`    "applied_at" TIMESTAMPTZ NOT NULL,` + "\n" +
 		`    CONSTRAINT "pk_mkit_migrations" PRIMARY KEY ("version")` + "\n" +
 		`);`
-	if ddl != want {
-		t.Fatalf("CreateMigrationsTableSQL mismatch:\ngot:\n%s\nwant:\n%s", ddl, want)
+	if len(stmts) != 1 || stmts[0] != want {
+		t.Fatalf("RenderUp(MigrationsTableSchema) mismatch:\ngot:\n%v\nwant:\n%s", stmts, want)
 	}
 }
 

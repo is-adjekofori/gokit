@@ -93,7 +93,26 @@ func CheckDriftDir(dir string, models ...Migrator) (*DriftReport, error) {
 	return checkDriftFiles(files, models...)
 }
 
+// CheckDriftSchema compares the schema replayed from all numbered YAML
+// changelogs in fsys against a pre-collected target [Schema] (for example,
+// loaded via [UnmarshalSchema]).
+func CheckDriftSchema(fsys fs.FS, declared *Schema) (*DriftReport, error) {
+	files, err := LoadChangelogs(fsys)
+	if err != nil {
+		return nil, err
+	}
+	return checkDriftFilesAgainstSchema(files, declared)
+}
+
 func checkDriftFiles(files []*ChangelogFile, models ...Migrator) (*DriftReport, error) {
+	declared, err := Collect(models...)
+	if err != nil {
+		return nil, err
+	}
+	return checkDriftFilesAgainstSchema(files, declared)
+}
+
+func checkDriftFilesAgainstSchema(files []*ChangelogFile, declared *Schema) (*DriftReport, error) {
 	history := make([]*Changelog, len(files))
 	for i, f := range files {
 		history[i] = f.Changelog
@@ -104,9 +123,8 @@ func checkDriftFiles(files []*ChangelogFile, models ...Migrator) (*DriftReport, 
 		return nil, err
 	}
 
-	declared, err := Collect(models...)
-	if err != nil {
-		return nil, err
+	if declared == nil {
+		declared = &Schema{Version: SchemaVersion}
 	}
 
 	cl, err := Diff(replayed, declared, nil)

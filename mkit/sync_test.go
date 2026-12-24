@@ -11,15 +11,15 @@ import (
 	"github.com/is-adjekofori/gokit/mkit"
 )
 
-// noDDLTestDialect wraps sqliteTestDialect but breaks CreateMigrationsTableSQL
-// so tests can prove CheckSync/CheckDBSync perform a read-first SELECT without
-// running DDL when the tracking table already exists.
+// noDDLTestDialect wraps sqliteTestDialect but fails on RenderUp so tests can
+// prove CheckSync, CheckDBSync, Status, and Down never invoke DDL on either a
+// fresh database (no tracking table) or an already-migrated database.
 type noDDLTestDialect struct {
 	sqliteTestDialect
 }
 
-func (noDDLTestDialect) CreateMigrationsTableSQL(string) string {
-	return "SYNTAX ERROR DDL FORBIDDEN IN READ-ONLY CHECK"
+func (noDDLTestDialect) RenderUp(*mkit.Changelog, *mkit.Schema) ([]string, error) {
+	return nil, errors.New("DDL forbidden in read-only operation")
 }
 
 func TestRunner_CheckSync_AndRegisterModes(t *testing.T) {
@@ -42,7 +42,24 @@ func TestRunner_CheckSync_AndRegisterModes(t *testing.T) {
 		t.Fatalf("Generate: %v", err)
 	}
 
-	// 1. Zero models registered: CheckSync fails loudly with ErrInvalidSchema.
+	// 1. Fresh DB (no tracking table): read-only CheckDBSync and CheckSync MUST NOT invoke DDL.
+	freshReadOnlyRunner, err := mkit.NewRunner(mkit.RunnerConfig{
+		DB:      db,
+		FS:      os.DirFS(dir),
+		Dialect: noDDLTestDialect{},
+		Models:  []mkit.Migrator{userModel, jobModel},
+	})
+	if err != nil {
+		t.Fatalf("NewRunner(fresh noDDL): %v", err)
+	}
+	if err := freshReadOnlyRunner.CheckDBSync(ctx); !errors.Is(err, mkit.ErrNotSynced) || !errors.Is(err, mkit.ErrPendingMigrations) {
+		t.Fatalf("fresh read-only CheckDBSync = %v, want ErrNotSynced + ErrPendingMigrations", err)
+	}
+	if err := freshReadOnlyRunner.CheckSync(ctx); !errors.Is(err, mkit.ErrNotSynced) || !errors.Is(err, mkit.ErrPendingMigrations) {
+		t.Fatalf("fresh read-only CheckSync = %v, want ErrNotSynced + ErrPendingMigrations", err)
+	}
+
+	// Zero models registered: CheckSync fails loudly with ErrInvalidSchema.
 	runnerNoModels, err := mkit.NewRunner(mkit.RunnerConfig{
 		DB:      db,
 		FS:      os.DirFS(dir),
@@ -85,8 +102,7 @@ func TestRunner_CheckSync_AndRegisterModes(t *testing.T) {
 		t.Fatalf("expected CheckSync to pass when DB, changelogs, and models match, got %v", err)
 	}
 
-	// 3. Read-first safety: with tracking table already present, CheckSync and
-	// CheckDBSync MUST NOT execute CreateMigrationsTableSQL!
+	// 3. Read-only safety on an already-migrated DB: CheckSync and CheckDBSync MUST NOT invoke DDL.
 	readOnlyRunner, err := mkit.NewRunner(mkit.RunnerConfig{
 		DB:      db,
 		FS:      os.DirFS(dir),

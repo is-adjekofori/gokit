@@ -181,9 +181,26 @@ func TestStore_GenerateSequentialTimestampCustomDirAndDryRun(t *testing.T) {
 		t.Fatalf("ts2.Filename = %q, want incremented second", ts2.Filename)
 	}
 
-	// 6. MarshalSchema produces clean YAML.
-	schemaYAML, err := mkit.MarshalSchema(mustCollect(t, userV1))
+	// 6. MarshalSchema / UnmarshalSchema round-trip & strict validation.
+	origSchema := mustCollect(t, userV1)
+	schemaYAML, err := mkit.MarshalSchema(origSchema)
 	if err != nil || !strings.Contains(string(schemaYAML), "name: users") {
 		t.Fatalf("MarshalSchema failed: %v, %s", err, schemaYAML)
+	}
+	parsedSchema, err := mkit.UnmarshalSchema(schemaYAML)
+	if err != nil {
+		t.Fatalf("UnmarshalSchema failed: %v", err)
+	}
+	if !parsedSchema.Equal(origSchema) {
+		t.Fatal("UnmarshalSchema round-trip != original schema")
+	}
+	if _, err := mkit.UnmarshalSchema([]byte("   ")); !errors.Is(err, mkit.ErrInvalidSchema) {
+		t.Fatalf("expected ErrInvalidSchema on empty schema yaml, got %v", err)
+	}
+	if _, err := mkit.UnmarshalSchema([]byte("version: 1\nunknown_field: true\n")); !errors.Is(err, mkit.ErrInvalidSchema) {
+		t.Fatalf("expected ErrInvalidSchema on unknown schema field, got %v", err)
+	}
+	if _, err := mkit.UnmarshalSchema([]byte("version: 99\ntables: []\n")); !errors.Is(err, mkit.ErrInvalidSchema) {
+		t.Fatalf("expected ErrInvalidSchema on unsupported schema version, got %v", err)
 	}
 }

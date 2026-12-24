@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -142,8 +144,8 @@ func (dialect) ColumnTypeSQL(col *mkit.Column) (string, error) {
 	}
 }
 
-func (d dialect) CreateMigrationsTableSQL(tableName string) string {
-	return fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (\"version\" TEXT PRIMARY KEY, \"name\" TEXT NOT NULL, \"checksum\" TEXT NOT NULL, \"applied_at\" TEXT NOT NULL);", d.QuoteIdent(tableName))
+func (d dialect) TableExistsQuery(tableName string) (string, []any) {
+	return "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?);", []any{tableName}
 }
 
 func (d dialect) RenderUp(cl *mkit.Changelog, prev *mkit.Schema) ([]string, error) {
@@ -305,26 +307,47 @@ func (User) Migrate(t *mig.TableBuilder) {
 		t.Fatalf("expected ErrUnknownDialect when preview has no dialect or DSN, got %v", err)
 	}
 
-	// 7. mkit preview infers postgres from --dsn postgres://...
+	// 6b. mkit preview without a version argument MUST fail.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"preview", "--dialect", "postgres"}, projDir, strings.NewReader(""), &stdout, &stderr); err == nil {
+		t.Fatalf("expected error when preview has no version argument; stdout=%s", stdout.String())
+	}
+
+	// 6c. mkit preview for a non-existent version MUST fail with ErrMissingChangelog.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"preview", "9999", "--dialect", "postgres"}, projDir, strings.NewReader(""), &stdout, &stderr); !errors.Is(err, mkit.ErrMissingChangelog) {
+		t.Fatalf("expected ErrMissingChangelog for preview 9999, got %v", err)
+	}
+
+	// 7. mkit preview infers postgres from --dsn postgres://... and prints UP SQL only by default.
 	stdout.Reset()
 	stderr.Reset()
 	if err := run([]string{"preview", "0002", "--dsn", "postgres://user:pass@localhost:5432/app"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatalf("mkit preview with postgres DSN failed: %v\nstderr: %s", err, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), `ALTER TABLE "users" RENAME COLUMN "bio" TO "about";`) ||
+	if !strings.Contains(stdout.String(), "-- [UP] 0002_rename_bio.yml (postgres)") ||
+		!strings.Contains(stdout.String(), `ALTER TABLE "users" RENAME COLUMN "bio" TO "about";`) ||
 		!strings.Contains(stdout.String(), `ALTER TABLE "users" ADD COLUMN "phone" VARCHAR(32);`) {
 		t.Fatalf("unexpected preview UP output:\n%s", stdout.String())
 	}
+	if strings.Contains(stdout.String(), "-- [DOWN]") {
+		t.Fatalf("preview without --down should not include DOWN SQL:\n%s", stdout.String())
+	}
 
-	// 8. mkit preview --down with explicit --dialect postgres.
+	// 8. mkit preview --down with explicit --dialect postgres includes BOTH UP and DOWN SQL.
 	stdout.Reset()
 	stderr.Reset()
 	if err := run([]string{"preview", "0002", "--down", "--dialect", "postgres"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatalf("mkit preview --down failed: %v\nstderr: %s", err, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), `ALTER TABLE "users" DROP COLUMN "phone";`) ||
+	if !strings.Contains(stdout.String(), "-- [UP] 0002_rename_bio.yml (postgres)") ||
+		!strings.Contains(stdout.String(), `ALTER TABLE "users" ADD COLUMN "phone" VARCHAR(32);`) ||
+		!strings.Contains(stdout.String(), "-- [DOWN] 0002_rename_bio.yml (postgres)") ||
+		!strings.Contains(stdout.String(), `ALTER TABLE "users" DROP COLUMN "phone";`) ||
 		!strings.Contains(stdout.String(), `ALTER TABLE "users" RENAME COLUMN "about" TO "bio";`) {
-		t.Fatalf("unexpected preview DOWN output:\n%s", stdout.String())
+		t.Fatalf("unexpected preview --down output:\n%s", stdout.String())
 	}
 
 	// 9. End-to-end mkit up, status, and down against a real SQLite DB file,
@@ -531,5 +554,275 @@ func TestCLI_CheckOfflineAndDB(t *testing.T) {
 	if !strings.Contains(stderr.String(), "checksum mismatches (1): 0001_init") ||
 		!strings.Contains(stderr.String(), "max_len: 120 -> 255") {
 		t.Fatalf("expected both checksum mismatch and model drift in check --db:\n%s", stderr.String())
+	}
+}
+
+func TestCLI_BundledPostgresDirectResolution(t *testing.T) {
+	if !slices.Contains(sql.Drivers(), "pgx") {
+		t.Fatalf("expected bundled pgx driver in sql.Drivers(), got %v", sql.Drivers())
+	}
+
+	// Directory with NO go.mod at all — built-in postgres resolves directly in-process!
+	standaloneDir := t.TempDir()
+	plan, err := resolveDBExecution(standaloneDir, "up", 0, dbFlags{
+		dsn: "postgres://user:pass@localhost:5432/app?sslmode=disable",
+	})
+	if err != nil {
+		t.Fatalf("resolveDBExecution(postgres direct): %v", err)
+	}
+	if plan.UseHarness {
+		t.Fatal("expected UseHarness=false for built-in postgres without custom driver_import")
+	}
+	if plan.Direct.Dialect.Name() != "postgres" || plan.Direct.DriverName != "pgx" {
+		t.Fatalf("got dialect=%q driver=%q, want postgres / pgx", plan.Direct.Dialect.Name(), plan.Direct.DriverName)
+	}
+
+	// Passing an unknown driver without driver_import fails clearly.
+	if _, err := resolveDBExecution(standaloneDir, "up", 0, dbFlags{
+		dsn:    "postgres://user:pass@localhost:5432/app",
+		driver: "unregistered_driver",
+	}); err == nil || !strings.Contains(err.Error(), "not built into cmd/mkit") {
+		t.Fatalf("expected clear error for unregistered driver, got %v", err)
+	}
+
+	// Passing an explicit driver_import switches to the custom harness fallback.
+	projDir := setupSampleProject(t)
+	plan, err = resolveDBExecution(projDir, "up", 0, dbFlags{
+		dsn:          "postgres://user:pass@localhost:5432/app",
+		driverImport: "github.com/lib/pq",
+	})
+	if err != nil {
+		t.Fatalf("resolveDBExecution(custom driver_import): %v", err)
+	}
+	if !plan.UseHarness || plan.Harness.DriverName != "postgres" || plan.Harness.DriverImport != "github.com/lib/pq" {
+		t.Fatalf("unexpected custom harness plan: %+v", plan)
+	}
+}
+
+// directSQLiteTestDialect is a test-only in-process SQLite dialect used to
+// exercise cmd/mkit's direct (no-harness) up/down/status and check --db paths.
+type directSQLiteTestDialect struct{}
+
+func (directSQLiteTestDialect) Name() string        { return "sqlite_direct_test" }
+func (directSQLiteTestDialect) QuoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+func (directSQLiteTestDialect) Placeholder(int) string     { return "?" }
+
+func (directSQLiteTestDialect) ColumnTypeSQL(col *mkit.Column) (string, error) {
+	switch col.Type {
+	case mkit.TypeInt, mkit.TypeInt64, mkit.TypeBool:
+		return "INTEGER", nil
+	case mkit.TypeFloat64, mkit.TypeDecimal:
+		return "REAL", nil
+	default:
+		return "TEXT", nil
+	}
+}
+
+func (d directSQLiteTestDialect) TableExistsQuery(tableName string) (string, []any) {
+	return `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?);`, []any{tableName}
+}
+
+func (d directSQLiteTestDialect) RenderUp(cl *mkit.Changelog, prev *mkit.Schema) ([]string, error) {
+	steps, err := mkit.StepChangelog(cl, prev)
+	if err != nil {
+		return nil, err
+	}
+	var stmts []string
+	for _, s := range steps {
+		op := s.Operation
+		switch op.Type {
+		case mkit.OpCreateTable:
+			var parts []string
+			for _, col := range op.TableDef.Columns {
+				tSQL, _ := d.ColumnTypeSQL(col)
+				line := d.QuoteIdent(col.Name) + " " + tSQL
+				if col.PrimaryKey && len(op.TableDef.PrimaryKey) == 1 {
+					line += " PRIMARY KEY"
+					if col.AutoIncrement {
+						line += " AUTOINCREMENT"
+					}
+				} else if col.NotNull {
+					line += " NOT NULL"
+				}
+				parts = append(parts, line)
+			}
+			stmts = append(stmts, fmt.Sprintf("CREATE TABLE %s (%s);", d.QuoteIdent(op.TableDef.Name), strings.Join(parts, ", ")))
+		case mkit.OpCreateIndex:
+			cols := make([]string, len(op.Index.Columns))
+			for i, c := range op.Index.Columns {
+				cols[i] = d.QuoteIdent(c)
+			}
+			stmts = append(stmts, fmt.Sprintf("CREATE INDEX %s ON %s (%s);", d.QuoteIdent(op.Index.Name), d.QuoteIdent(op.Table), strings.Join(cols, ", ")))
+		}
+	}
+	return stmts, nil
+}
+
+func (d directSQLiteTestDialect) RenderDown(cl *mkit.Changelog, prev *mkit.Schema) ([]string, error) {
+	steps, err := mkit.StepChangelog(cl, prev)
+	if err != nil {
+		return nil, err
+	}
+	var stmts []string
+	for i := len(steps) - 1; i >= 0; i-- {
+		op := steps[i].Operation
+		switch op.Type {
+		case mkit.OpCreateTable:
+			stmts = append(stmts, fmt.Sprintf("DROP TABLE %s;", d.QuoteIdent(op.TableDef.Name)))
+		case mkit.OpCreateIndex:
+			stmts = append(stmts, fmt.Sprintf("DROP INDEX %s;", d.QuoteIdent(op.Index.Name)))
+		}
+	}
+	return stmts, nil
+}
+
+func TestCLI_DirectInProcessUpDownStatusAndCheckDB(t *testing.T) {
+	_ = mkit.RegisterDialect(directSQLiteTestDialect{})
+	builtInDriverByDialect["sqlite_direct_test"] = "sqlite3"
+	t.Cleanup(func() {
+		delete(builtInDriverByDialect, "sqlite_direct_test")
+	})
+
+	// 1. Generate changelogs in a Go project, then run direct up/status/down from
+	//    a completely standalone directory with NO go.mod (like a Docker image!).
+	projDir := setupSampleProject(t)
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"init", "--dir", "./migrations", "--pkg", "./internal/domain/..."}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("init: %v\nstderr: %s", err, stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"generate", "init"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("generate: %v\nstderr: %s", err, stderr.String())
+	}
+
+	// Copy generated YAML into a non-Go container-like directory (zero go.mod!).
+	containerDir := t.TempDir()
+	migDir := filepath.Join(containerDir, "migrations")
+	if err := os.MkdirAll(migDir, 0o755); err != nil {
+		t.Fatalf("mkdir migrations: %v", err)
+	}
+	migRaw, err := os.ReadFile(filepath.Join(projDir, "migrations", "0001_init.yml"))
+	if err != nil {
+		t.Fatalf("read 0001_init.yml: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(migDir, "0001_init.yml"), migRaw, 0o644); err != nil {
+		t.Fatalf("copy 0001_init.yml: %v", err)
+	}
+
+	dbPath := filepath.Join(containerDir, "prod.db")
+	directArgs := []string{"--dialect", "sqlite_direct_test", "--dsn", dbPath}
+
+	// Direct status on a fresh DB reports pending and MUST NOT create mkit_migrations.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"status"}, directArgs...), containerDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("direct mkit status (fresh DB) failed: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "0001") || !strings.Contains(stdout.String(), "pending") {
+		t.Fatalf("unexpected direct status output on fresh DB:\n%s", stdout.String())
+	}
+	// Direct down on a fresh DB fails with ErrNoAppliedMigrations and MUST NOT create mkit_migrations.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"down"}, directArgs...), containerDir, strings.NewReader(""), &stdout, &stderr); !errors.Is(err, mkit.ErrNoAppliedMigrations) {
+		t.Fatalf("direct mkit down (fresh DB) = %v, want ErrNoAppliedMigrations", err)
+	}
+	freshDB, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatalf("open fresh sqlite DB: %v", err)
+	}
+	var hasTracking bool
+	if err := freshDB.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mkit_migrations');`).Scan(&hasTracking); err != nil {
+		_ = freshDB.Close()
+		t.Fatalf("query sqlite_master: %v", err)
+	}
+	_ = freshDB.Close()
+	if hasTracking {
+		t.Fatal("status and down must not create mkit_migrations on a fresh database")
+	}
+
+	// Direct up (no --driver-import, no go.mod!).
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"up"}, directArgs...), containerDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("direct mkit up failed: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Applied 0001_init") {
+		t.Fatalf("unexpected direct up output:\n%s", stdout.String())
+	}
+
+	// Direct status.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"status"}, directArgs...), containerDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("direct mkit status failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "0001") || !strings.Contains(stdout.String(), "applied") {
+		t.Fatalf("unexpected direct status output:\n%s", stdout.String())
+	}
+
+	// Direct down.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"down"}, directArgs...), containerDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("direct mkit down failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "Rolled back 0001_init") {
+		t.Fatalf("unexpected direct down output:\n%s", stdout.String())
+	}
+
+	// Direct down again when tracking table is empty fails identically with ErrNoAppliedMigrations.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"down"}, directArgs...), containerDir, strings.NewReader(""), &stdout, &stderr); !errors.Is(err, mkit.ErrNoAppliedMigrations) {
+		t.Fatalf("second direct mkit down = %v, want ErrNoAppliedMigrations", err)
+	}
+
+	// 2. Direct `mkit check --db` against projDir with NO --driver-import / --dialect-import!
+	projDB := filepath.Join(projDir, "direct_check.db")
+	projDirectArgs := []string{"--dialect", "sqlite_direct_test", "--dsn", projDB}
+
+	// Before up -> pending migration caught.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"check", "--db"}, projDirectArgs...), projDir, strings.NewReader(""), &stdout, &stderr); !errors.Is(err, mkit.ErrNotSynced) {
+		t.Fatalf("expected ErrNotSynced before up, got %v (stderr=%s)", err, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "pending migrations (1): 0001_init") {
+		t.Fatalf("unexpected direct check --db output before up:\n%s", stderr.String())
+	}
+
+	// Apply directly, then check --db passes!
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"up"}, projDirectArgs...), projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("direct up in projDir: %v", err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"check", "--db"}, projDirectArgs...), projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("expected direct check --db to pass after up: %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "OK: database, changelogs, and 2 model(s) are in sync.") {
+		t.Fatalf("unexpected direct check --db OK output:\n%s", stdout.String())
+	}
+
+	// Edit model without generating -> direct check --db --verbose catches drift + prints YAML!
+	userPath := filepath.Join(projDir, "internal", "domain", "user.go")
+	origUser, err := os.ReadFile(userPath)
+	if err != nil {
+		t.Fatalf("read user.go: %v", err)
+	}
+	if err := os.WriteFile(userPath, []byte(strings.Replace(string(origUser), `t.StringColumn("bio")`, "t.StringColumn(\"bio\")\n\tt.StringColumn(\"nickname\")", 1)), 0o644); err != nil {
+		t.Fatalf("edit user.go: %v", err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if err := run(append([]string{"check", "--db", "--verbose"}, projDirectArgs...), projDir, strings.NewReader(""), &stdout, &stderr); !errors.Is(err, mkit.ErrNotSynced) {
+		t.Fatalf("expected ErrNotSynced on model drift, got %v", err)
+	}
+	if !strings.Contains(stderr.String(), `column "nickname"`) || !strings.Contains(stderr.String(), "type: add_column") {
+		t.Fatalf("unexpected direct check --db --verbose output:\n%s", stderr.String())
 	}
 }

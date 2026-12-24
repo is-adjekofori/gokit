@@ -256,10 +256,6 @@ func main() {
 			fmt.Fprintf(os.Stderr, "mkit down: %v\n", err)
 			os.Exit(1)
 		}
-		if len(rolled) == 0 {
-			fmt.Println("No applied migrations to roll back.")
-			return
-		}
 		for _, m := range rolled {
 			fmt.Printf("Rolled back %s_%s (%d statements)\n", m.Version, m.Name, len(m.Statements))
 		}

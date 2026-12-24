@@ -28,10 +28,16 @@ var (
 	// tracking table.
 	ErrChecksumMismatch = errors.New("mkit: changelog checksum mismatch")
 
-	// ErrMissingChangelog is returned by [Runner] when a migration version
-	// recorded in the database tracking table is missing from the configured
-	// changelog filesystem.
+	// ErrMissingChangelog is returned when a requested changelog version does
+	// not exist in the changelog filesystem (for example, during [Preview]), or
+	// when a migration version recorded in the database tracking table is
+	// missing from the configured changelog filesystem.
 	ErrMissingChangelog = errors.New("mkit: missing changelog file")
+
+	// ErrNoAppliedMigrations is returned by [Runner.Down] when no migrations
+	// have been applied to the database (whether the tracking table does not
+	// yet exist or contains zero rows).
+	ErrNoAppliedMigrations = errors.New("mkit: no applied migrations")
 
 	// ErrMigrationFailed is returned by [Runner] when executing generated SQL
 	// against the database fails.

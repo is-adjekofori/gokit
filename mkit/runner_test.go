@@ -39,11 +39,8 @@ func (sqliteTestDialect) ColumnTypeSQL(col *mkit.Column) (string, error) {
 	}
 }
 
-func (d sqliteTestDialect) CreateMigrationsTableSQL(tableName string) string {
-	return fmt.Sprintf(
-		`CREATE TABLE IF NOT EXISTS %s ("version" TEXT PRIMARY KEY, "name" TEXT NOT NULL, "checksum" TEXT NOT NULL, "applied_at" TEXT NOT NULL);`,
-		d.QuoteIdent(tableName),
-	)
+func (d sqliteTestDialect) TableExistsQuery(tableName string) (string, []any) {
+	return `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?);`, []any{tableName}
 }
 
 func (d sqliteTestDialect) RenderUp(cl *mkit.Changelog, prev *mkit.Schema) ([]string, error) {
@@ -160,6 +157,7 @@ func openTestSQLite(t *testing.T) *sql.DB {
 	if err != nil {
 		t.Fatalf("open sqlite3: %v", err)
 	}
+	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
@@ -224,10 +222,17 @@ func TestRunner_UpDownStatusPreviewAndChecksumGuard(t *testing.T) {
 		t.Fatalf("NewRunner: %v", err)
 	}
 
-	// 1. PreviewUp shows all 3 pending migrations without mutating DB.
-	preview, err := runner.PreviewUp(ctx)
-	if err != nil || len(preview) != 3 {
-		t.Fatalf("PreviewUp = (%d, %v), want 3", len(preview), err)
+	// 1. Offline Preview shows both UP and inferred DOWN SQL for a version without mutating DB.
+	preview, err := runner.Preview("0002")
+	if err != nil {
+		t.Fatalf("Preview(0002) failed: %v", err)
+	}
+	if preview.Version != "0002" || preview.Name != "rename_bio" || len(preview.Up) == 0 || len(preview.Down) == 0 {
+		t.Fatalf("unexpected Preview(0002): %+v", preview)
+	}
+	if !strings.Contains(strings.Join(preview.Up, "\n"), `RENAME COLUMN "bio" TO "about"`) ||
+		!strings.Contains(strings.Join(preview.Down, "\n"), `RENAME COLUMN "about" TO "bio"`) {
+		t.Fatalf("Preview(0002) missing expected rename SQL: up=%v down=%v", preview.Up, preview.Down)
 	}
 
 	// 2. UpN(1) applies only 0001_init.
@@ -267,13 +272,7 @@ func TestRunner_UpDownStatusPreviewAndChecksumGuard(t *testing.T) {
 		t.Fatalf("second Up = (%+v, %v), want empty", again, err)
 	}
 
-	// 4. PreviewDown(2) previews rollback of 0003 and 0002 without mutating DB.
-	prevDown, err := runner.PreviewDown(ctx, 2)
-	if err != nil || len(prevDown) != 2 || prevDown[0].Version != "0003" || prevDown[1].Version != "0002" {
-		t.Fatalf("PreviewDown(2) = (%+v, %v)", prevDown, err)
-	}
-
-	// 5. Down(2) rolls back 0003 (drops phone) and 0002 (renames about -> bio, drops index).
+	// 4. Down(2) rolls back 0003 (drops phone) and 0002 (renames about -> bio, drops index).
 	rolled, err := runner.Down(ctx, 2)
 	if err != nil || len(rolled) != 2 {
 		t.Fatalf("Down(2) = (%+v, %v), want 2", rolled, err)
@@ -367,15 +366,144 @@ func TestRunner_TransactionRollbackOnSQLFailureAndMapFS(t *testing.T) {
 		t.Fatalf("expected ErrMigrationFailed, got %v", err)
 	}
 
-	// Verify transaction rolled back: good_first must NOT exist and custom_tracking must have 0 rows.
-	var count int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM "custom_tracking";`).Scan(&count); err != nil {
-		t.Fatalf("query custom_tracking: %v", err)
+	// Verify transaction rolled back atomically: neither good_first nor custom_tracking was left behind.
+	var trackingExists bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'custom_tracking');`).Scan(&trackingExists); err != nil {
+		t.Fatalf("check custom_tracking existence: %v", err)
 	}
-	if count != 0 {
-		t.Fatalf("custom_tracking count = %d, want 0 after rollback", count)
+	if trackingExists {
+		t.Fatal("expected custom_tracking creation to roll back when first migration fails")
 	}
 	if _, err := db.Exec(`SELECT 1 FROM "good_first";`); err == nil {
 		t.Fatal("expected good_first to be rolled back on migration failure")
+	}
+}
+
+func sqliteTableExists(t *testing.T, db *sql.DB, tableName string) bool {
+	t.Helper()
+	var exists bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?);`, tableName).Scan(&exists); err != nil {
+		t.Fatalf("check table %q existence: %v", tableName, err)
+	}
+	return exists
+}
+
+func TestRunner_LazyTrackingTableAndReadOnlyStatusDown(t *testing.T) {
+	ctx := context.Background()
+	db := openTestSQLite(t)
+	dir := t.TempDir()
+
+	runner, err := mkit.NewRunner(mkit.RunnerConfig{
+		DB:      db,
+		FS:      os.DirFS(dir),
+		Dialect: sqliteTestDialect{},
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	// 1. Fresh DB with 0 migration files: Status, CheckDBSync, Up, and Down MUST NOT create mkit_migrations.
+	statuses, err := runner.Status(ctx)
+	if err != nil || len(statuses) != 0 {
+		t.Fatalf("Status(empty dir) = (%+v, %v), want empty", statuses, err)
+	}
+	if err := runner.CheckDBSync(ctx); err != nil {
+		t.Fatalf("CheckDBSync(empty dir) = %v, want nil", err)
+	}
+	applied, err := runner.Up(ctx)
+	if err != nil || len(applied) != 0 {
+		t.Fatalf("Up(empty dir) = (%+v, %v), want empty", applied, err)
+	}
+	if _, err := runner.Down(ctx, 1); !errors.Is(err, mkit.ErrNoAppliedMigrations) {
+		t.Fatalf("Down(fresh DB) = %v, want ErrNoAppliedMigrations", err)
+	}
+	if sqliteTableExists(t, db, mkit.DefaultMigrationsTable) {
+		t.Fatal("mkit_migrations must not be created before a pending migration is applied")
+	}
+
+	// 2. Add a migration file: Status and Down are STILL read-only (no table created).
+	v1 := migratorFunc(func(t *mkit.TableBuilder) {
+		t.TableName("users")
+		t.Int64Column("id").PrimaryKey().AutoIncrement()
+		t.StringColumn("email").NotNull()
+	})
+	if _, err := mkit.Generate(dir, "init", []mkit.Migrator{v1}, nil, mkit.GenerateOptions{}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+
+	statuses, err = runner.Status(ctx)
+	if err != nil || len(statuses) != 1 || statuses[0].State != mkit.StatePending {
+		t.Fatalf("Status(fresh DB with 1 file) = (%+v, %v), want 1 pending", statuses, err)
+	}
+	if _, err := runner.Down(ctx, 1); !errors.Is(err, mkit.ErrNoAppliedMigrations) {
+		t.Fatalf("Down(fresh DB with pending file) = %v, want ErrNoAppliedMigrations", err)
+	}
+	if sqliteTableExists(t, db, mkit.DefaultMigrationsTable) {
+		t.Fatal("Status and Down must not create mkit_migrations")
+	}
+
+	// 3. Up lazily creates mkit_migrations and applies 0001.
+	applied, err = runner.Up(ctx)
+	if err != nil || len(applied) != 1 {
+		t.Fatalf("Up = (%+v, %v), want 1", applied, err)
+	}
+	if !sqliteTableExists(t, db, mkit.DefaultMigrationsTable) {
+		t.Fatal("expected Up to lazily create mkit_migrations")
+	}
+
+	// 4. Roll back the only applied migration -> tracking table now exists with 0 rows.
+	//    A second Down must behave identically to a missing tracking table (ErrNoAppliedMigrations).
+	if _, err := runner.Down(ctx, 1); err != nil {
+		t.Fatalf("Down(1) = %v, want nil", err)
+	}
+	if _, err := runner.Down(ctx, 1); !errors.Is(err, mkit.ErrNoAppliedMigrations) {
+		t.Fatalf("Down(empty tracking table) = %v, want ErrNoAppliedMigrations", err)
+	}
+}
+
+// sqliteStrictQuoteDialect uses backtick identifier quoting so SQLite raises a
+// real "no such column" error instead of falling back to string literals under
+// SQLite's legacy DQS_DML double-quote behavior.
+type sqliteStrictQuoteDialect struct {
+	sqliteTestDialect
+}
+
+func (sqliteStrictQuoteDialect) QuoteIdent(s string) string {
+	return "`" + strings.ReplaceAll(s, "`", "``") + "`"
+}
+
+func TestRunner_ExistingCorruptTrackingTableAndDBErrorsAreNotMasked(t *testing.T) {
+	ctx := context.Background()
+	db := openTestSQLite(t)
+
+	// 1. Pre-create a table with the tracking table's name but incompatible columns.
+	if _, err := db.Exec(`CREATE TABLE "mkit_migrations" ("wrong_col" TEXT);`); err != nil {
+		t.Fatalf("create corrupt tracking table: %v", err)
+	}
+
+	runner, err := mkit.NewRunner(mkit.RunnerConfig{
+		DB:      db,
+		FS:      fstest.MapFS{},
+		Dialect: sqliteStrictQuoteDialect{},
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	if _, err := runner.Status(ctx); !errors.Is(err, mkit.ErrMigrationFailed) {
+		t.Fatalf("Status(corrupt table) = %v, want ErrMigrationFailed", err)
+	}
+	if err := runner.CheckDBSync(ctx); !errors.Is(err, mkit.ErrMigrationFailed) {
+		t.Fatalf("CheckDBSync(corrupt table) = %v, want ErrMigrationFailed", err)
+	}
+
+	// 2. Closed DB / connectivity failure on TableExistsQuery must also surface
+	//    as ErrMigrationFailed rather than being mistaken for "table does not exist".
+	_ = db.Close()
+	if _, err := runner.Status(ctx); !errors.Is(err, mkit.ErrMigrationFailed) {
+		t.Fatalf("Status(closed DB) = %v, want ErrMigrationFailed", err)
+	}
+	if err := runner.CheckDBSync(ctx); !errors.Is(err, mkit.ErrMigrationFailed) {
+		t.Fatalf("CheckDBSync(closed DB) = %v, want ErrMigrationFailed", err)
 	}
 }

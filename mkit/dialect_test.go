@@ -16,7 +16,9 @@ func (d stubDialect) Name() string                                              
 func (d stubDialect) QuoteIdent(id string) string                               { return "`" + id + "`" }
 func (d stubDialect) Placeholder(int) string                                    { return "?" }
 func (d stubDialect) ColumnTypeSQL(*mkit.Column) (string, error)                { return "TEXT", nil }
-func (d stubDialect) CreateMigrationsTableSQL(tableName string) string          { return "CREATE TABLE IF NOT EXISTS " + tableName }
+func (d stubDialect) TableExistsQuery(tableName string) (string, []any) {
+	return "SELECT 1 FROM tables WHERE name = ?", []any{tableName}
+}
 func (d stubDialect) RenderUp(*mkit.Changelog, *mkit.Schema) ([]string, error)   { return nil, nil }
 func (d stubDialect) RenderDown(*mkit.Changelog, *mkit.Schema) ([]string, error) { return nil, nil }
 
