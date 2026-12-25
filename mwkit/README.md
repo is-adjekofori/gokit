@@ -1,4 +1,4 @@
-# mwkit
+# mwkit (Middleware Kit)
 
 `mwkit` provides composable, zero-external-dependency HTTP middlewares built on Go's standard `net/http` and integrated natively with [`lkit`](../lkit) structured logging and [`hkit`](../hkit) JSON error responses.
 
@@ -118,6 +118,7 @@ mw.RequestID(mwkit.RequestIDConfig{
 Logs a structured `"http request"` entry on completion with `"method"`, `"path"`, `"status"`, `"bytes"`, `"duration"`, and `"remote_addr"` (plus any fields attached via `lkit.WithFields`, such as `request_id`).
 
 Log level escalates automatically by HTTP status code:
+
 - `status >= 500` → `Error`
 - `status >= 400` → `Warn`
 - otherwise → `Info`
@@ -183,13 +184,13 @@ mw.CORS(mwkit.CORSConfig{
 })
 ```
 
-| Field | Default | Notes |
-| --- | --- | --- |
-| `AllowedOrigins` | *(empty — deny all)* | Supports exact origins, `https://*.example.com` (scheme + dot boundary enforced), or `"*"`. Trailing slashes are trimmed. |
-| `AllowOriginFunc` | `nil` | Dynamic matcher consulted if `AllowedOrigins` didn't match. |
-| `AllowedMethods` | `GET, HEAD, POST, PUT, PATCH, DELETE` | Matched case-insensitively on preflight. |
-| `AllowedHeaders` | `Accept, Authorization, Content-Type` | Pass `"*"` to allow any requested header (echoes requested headers safely even with `AllowCredentials: true`). |
-| `ExposedHeaders` | *(none)* | Emitted in `Access-Control-Expose-Headers` on allowed actual requests. |
-| `AllowCredentials` | `false` | **Panics at setup time** if combined with literal `"*"` in `AllowedOrigins`. |
-| `MaxAge` | `0` *(omitted)* | Positive durations (`>= 1s`) emitted in `Access-Control-Max-Age` as integer seconds. |
-| `OptionsPassthrough` | `false` | Preflight `OPTIONS` ends with `204 No Content` unless `true`. Non-preflight `OPTIONS` always passes through to `next`. |
+| Field                | Default                               | Notes                                                                                                                     |
+| -------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `AllowedOrigins`     | _(empty — deny all)_                  | Supports exact origins, `https://*.example.com` (scheme + dot boundary enforced), or `"*"`. Trailing slashes are trimmed. |
+| `AllowOriginFunc`    | `nil`                                 | Dynamic matcher consulted if `AllowedOrigins` didn't match.                                                               |
+| `AllowedMethods`     | `GET, HEAD, POST, PUT, PATCH, DELETE` | Matched case-insensitively on preflight.                                                                                  |
+| `AllowedHeaders`     | `Accept, Authorization, Content-Type` | Pass `"*"` to allow any requested header (echoes requested headers safely even with `AllowCredentials: true`).            |
+| `ExposedHeaders`     | _(none)_                              | Emitted in `Access-Control-Expose-Headers` on allowed actual requests.                                                    |
+| `AllowCredentials`   | `false`                               | **Panics at setup time** if combined with literal `"*"` in `AllowedOrigins`.                                              |
+| `MaxAge`             | `0` _(omitted)_                       | Positive durations (`>= 1s`) emitted in `Access-Control-Max-Age` as integer seconds.                                      |
+| `OptionsPassthrough` | `false`                               | Preflight `OPTIONS` ends with `204 No Content` unless `true`. Non-preflight `OPTIONS` always passes through to `next`.    |
