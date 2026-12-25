@@ -1,6 +1,7 @@
 package mkit_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -13,14 +14,20 @@ type stubDialect struct {
 }
 
 func (d stubDialect) Name() string                                              { return d.name }
-func (d stubDialect) QuoteIdent(id string) string                               { return "`" + id + "`" }
-func (d stubDialect) Placeholder(int) string                                    { return "?" }
-func (d stubDialect) ColumnTypeSQL(*mkit.Column) (string, error)                { return "TEXT", nil }
-func (d stubDialect) TableExistsQuery(tableName string) (string, []any) {
-	return "SELECT 1 FROM tables WHERE name = ?", []any{tableName}
-}
 func (d stubDialect) RenderUp(*mkit.Changelog, *mkit.Schema) ([]string, error)   { return nil, nil }
 func (d stubDialect) RenderDown(*mkit.Changelog, *mkit.Schema) ([]string, error) { return nil, nil }
+
+type stubProvider struct {
+	stubDialect
+}
+
+func (stubProvider) LoadApplied(context.Context) ([]mkit.AppliedRecord, error) { return nil, nil }
+func (stubProvider) ApplyUp(context.Context, *mkit.Changelog, *mkit.Schema, mkit.AppliedRecord) ([]string, error) {
+	return nil, nil
+}
+func (stubProvider) ApplyDown(context.Context, *mkit.Changelog, *mkit.Schema, string) ([]string, error) {
+	return nil, nil
+}
 
 func TestDialectRegistryAndAliases(t *testing.T) {
 	if _, err := mkit.DialectByName(""); !errors.Is(err, mkit.ErrUnknownDialect) {
@@ -44,6 +51,72 @@ func TestDialectRegistryAndAliases(t *testing.T) {
 		if err != nil || got.Name() != "CustomDB" {
 			t.Fatalf("DialectByName(%q) = (%v, %v), want CustomDB", query, got, err)
 		}
+	}
+}
+
+func TestProviderRegistryAndOpenProvider(t *testing.T) {
+	ctx := context.Background()
+
+	if err := mkit.RegisterProvider("", func(context.Context, string) (mkit.Provider, func() error, error) {
+		return stubProvider{stubDialect{name: "x"}}, nil, nil
+	}); !errors.Is(err, mkit.ErrUnknownProvider) {
+		t.Fatalf("RegisterProvider(empty) = %v, want ErrUnknownProvider", err)
+	}
+	if err := mkit.RegisterProvider("x", nil); !errors.Is(err, mkit.ErrUnknownProvider) {
+		t.Fatalf("RegisterProvider(nil opener) = %v, want ErrUnknownProvider", err)
+	}
+	if mkit.HasProvider("   ") || mkit.HasProvider("does_not_exist_provider") {
+		t.Fatal("expected HasProvider to return false for unknown providers")
+	}
+	if _, _, err := mkit.OpenProvider(ctx, "", "dsn"); !errors.Is(err, mkit.ErrUnknownProvider) {
+		t.Fatalf("OpenProvider(empty) = %v, want ErrUnknownProvider", err)
+	}
+	if _, _, err := mkit.OpenProvider(ctx, "does_not_exist_provider", "dsn"); !errors.Is(err, mkit.ErrUnknownProvider) {
+		t.Fatalf("OpenProvider(unknown) = %v, want ErrUnknownProvider", err)
+	}
+
+	closed := false
+	var gotDSN string
+	opener := func(_ context.Context, dsn string) (mkit.Provider, func() error, error) {
+		gotDSN = dsn
+		return stubProvider{stubDialect{name: "CustomProvider"}}, func() error {
+			closed = true
+			return nil
+		}, nil
+	}
+	if err := mkit.RegisterProvider("CustomProvider", opener, "cp", "CUSTOM_PROV"); err != nil {
+		t.Fatalf("RegisterProvider failed: %v", err)
+	}
+
+	for _, name := range []string{"customprovider", "CustomProvider", "cp", "custom_prov"} {
+		if !mkit.HasProvider(name) {
+			t.Fatalf("HasProvider(%q) = false, want true", name)
+		}
+	}
+
+	p, closeFn, err := mkit.OpenProvider(ctx, "CP", "custom://host/db")
+	if err != nil {
+		t.Fatalf("OpenProvider(CP) failed: %v", err)
+	}
+	if p.Name() != "CustomProvider" || gotDSN != "custom://host/db" {
+		t.Fatalf("unexpected provider/dsn: name=%q dsn=%q", p.Name(), gotDSN)
+	}
+	if err := closeFn(); err != nil || !closed {
+		t.Fatalf("expected closeFn to invoke cleanup: err=%v closed=%v", err, closed)
+	}
+
+	// Opener returning nil closeFn still yields a safe non-nil cleanup func.
+	if err := mkit.RegisterProvider("nilclose", func(context.Context, string) (mkit.Provider, func() error, error) {
+		return stubProvider{stubDialect{name: "nilclose"}}, nil, nil
+	}); err != nil {
+		t.Fatalf("RegisterProvider(nilclose): %v", err)
+	}
+	_, nilClose, err := mkit.OpenProvider(ctx, "nilclose", "dsn")
+	if err != nil || nilClose == nil {
+		t.Fatalf("OpenProvider(nilclose) = (closeFn==nil: %v, err=%v), want non-nil closeFn", nilClose == nil, err)
+	}
+	if err := nilClose(); err != nil {
+		t.Fatalf("nilClose() = %v, want nil", err)
 	}
 }
 

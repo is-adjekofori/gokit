@@ -156,14 +156,14 @@ func (r *Runner) inspectDBSync(ctx context.Context) ([]*ChangelogFile, *SyncErro
 	if err != nil {
 		return nil, nil, err
 	}
-	appliedRows, _, err := r.loadAppliedRowsIfExists(ctx)
+	appliedRecords, err := r.loadApplied(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	appliedByVer := make(map[string]appliedRow, len(appliedRows))
-	for _, row := range appliedRows {
-		appliedByVer[row.version] = row
+	appliedByVer := make(map[string]AppliedRecord, len(appliedRecords))
+	for _, rec := range appliedRecords {
+		appliedByVer[rec.Version] = rec
 	}
 
 	syncErr := &SyncError{}
@@ -172,7 +172,7 @@ func (r *Runner) inspectDBSync(ctx context.Context) ([]*ChangelogFile, *SyncErro
 
 	for _, f := range files {
 		seenFiles[f.Version] = struct{}{}
-		row, ok := appliedByVer[f.Version]
+		rec, ok := appliedByVer[f.Version]
 		if !ok {
 			sawPending = true
 			syncErr.Pending = append(syncErr.Pending, MigrationStatus{
@@ -182,8 +182,8 @@ func (r *Runner) inspectDBSync(ctx context.Context) ([]*ChangelogFile, *SyncErro
 			})
 			continue
 		}
-		t := row.appliedAt
-		if row.checksum != f.Checksum {
+		t := rec.AppliedAt
+		if rec.Checksum != f.Checksum {
 			syncErr.ChecksumMismatch = append(syncErr.ChecksumMismatch, MigrationStatus{
 				Version:   f.Version,
 				Name:      f.Name,
@@ -201,14 +201,14 @@ func (r *Runner) inspectDBSync(ctx context.Context) ([]*ChangelogFile, *SyncErro
 		}
 	}
 
-	for _, row := range appliedRows {
-		if _, ok := seenFiles[row.version]; ok {
+	for _, rec := range appliedRecords {
+		if _, ok := seenFiles[rec.Version]; ok {
 			continue
 		}
-		t := row.appliedAt
+		t := rec.AppliedAt
 		syncErr.MissingFiles = append(syncErr.MissingFiles, MigrationStatus{
-			Version:   row.version,
-			Name:      row.name,
+			Version:   rec.Version,
+			Name:      rec.Name,
 			State:     StateMissingFile,
 			AppliedAt: &t,
 		})

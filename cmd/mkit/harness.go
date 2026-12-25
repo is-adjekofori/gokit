@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
-	"strings"
 	"text/template"
 )
 
@@ -23,26 +22,20 @@ type harnessOptions struct {
 }
 
 type dbHarnessOptions struct {
-	Action        string // "up", "down", or "status"
-	MigrationsDir string
-	DialectName   string
-	DialectImport string
-	DriverName    string
-	DriverImport  string
-	TableName     string
-	Steps         int
-	DSN           string // passed strictly via MKIT_DSN env var, never written to disk
+	Action         string // "up", "down", or "status"
+	MigrationsDir  string
+	DialectName    string
+	ProviderImport string
+	Steps          int
+	DSN            string // passed strictly via MKIT_DSN env var, never written to disk
 }
 
 type checkDBHarnessOptions struct {
-	MigrationsDir string
-	DialectName   string
-	DialectImport string
-	DriverName    string
-	DriverImport  string
-	TableName     string
-	DSN           string // passed strictly via MKIT_DSN env var, never written to disk
-	Verbose       bool
+	MigrationsDir  string
+	DialectName    string
+	ProviderImport string
+	DSN            string // passed strictly via MKIT_DSN env var, never written to disk
+	Verbose        bool
 }
 
 type harnessImport struct {
@@ -68,15 +61,12 @@ type harnessTemplateData struct {
 }
 
 type checkDBHarnessTemplateData struct {
-	Imports       []harnessImport
-	Models        []harnessModel
-	MigrationsDir string
-	DialectName   string
-	DialectImport string
-	DriverName    string
-	DriverImport  string
-	TableName     string
-	Verbose       bool
+	Imports        []harnessImport
+	Models         []harnessModel
+	MigrationsDir  string
+	DialectName    string
+	ProviderImport string
+	Verbose        bool
 }
 
 const harnessTemplateSrc = `// Code generated temporarily by cmd/mkit. DO NOT EDIT.
@@ -177,17 +167,13 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"os"
 	"text/tabwriter"
 	"time"
 
 	"github.com/is-adjekofori/gokit/mkit"
-{{- if .DialectImport }}
-	_ {{ printf "%q" .DialectImport }}
-{{- end }}
-	_ {{ printf "%q" .DriverImport }}
+	_ {{ printf "%q" .ProviderImport }}
 )
 
 func main() {
@@ -197,32 +183,18 @@ func main() {
 		os.Exit(1)
 	}
 
-	dialect, err := mkit.DialectByName({{ printf "%q" .DialectName }})
+	openCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	provider, closeFn, err := mkit.OpenProvider(openCtx, {{ printf "%q" .DialectName }}, dsn)
+	cancel()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mkit: %v\n", err)
 		os.Exit(1)
 	}
-
-	db, err := sql.Open({{ printf "%q" .DriverName }}, dsn)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "mkit: open database: %v\n", err)
-		os.Exit(1)
-	}
-	defer func() { _ = db.Close() }()
-
-	pingCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	if err := db.PingContext(pingCtx); err != nil {
-		cancel()
-		fmt.Fprintf(os.Stderr, "mkit: ping database: %v\n", err)
-		os.Exit(1)
-	}
-	cancel()
+	defer func() { _ = closeFn() }()
 
 	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		DB:        db,
-		FS:        os.DirFS({{ printf "%q" .MigrationsDir }}),
-		Dialect:   dialect,
-		TableName: {{ printf "%q" .TableName }},
+		Provider: provider,
+		FS:       os.DirFS({{ printf "%q" .MigrationsDir }}),
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mkit: %v\n", err)
@@ -289,7 +261,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -297,10 +268,7 @@ import (
 	"time"
 
 	"github.com/is-adjekofori/gokit/mkit"
-{{- if .DialectImport }}
-	_ {{ printf "%q" .DialectImport }}
-{{- end }}
-	_ {{ printf "%q" .DriverImport }}
+	_ {{ printf "%q" .ProviderImport }}
 {{- range .Imports }}
 	{{ .Alias }} {{ printf "%q" .Path }}
 {{- end }}
@@ -323,26 +291,14 @@ func main() {
 		os.Exit(1)
 	}
 
-	dialect, err := mkit.DialectByName({{ printf "%q" .DialectName }})
+	openCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	provider, closeFn, err := mkit.OpenProvider(openCtx, {{ printf "%q" .DialectName }}, dsn)
+	cancel()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mkit check: %v\n", err)
 		os.Exit(1)
 	}
-
-	db, err := sql.Open({{ printf "%q" .DriverName }}, dsn)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "mkit check: open database: %v\n", err)
-		os.Exit(1)
-	}
-	defer func() { _ = db.Close() }()
-
-	pingCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	if err := db.PingContext(pingCtx); err != nil {
-		cancel()
-		fmt.Fprintf(os.Stderr, "mkit check: ping database: %v\n", err)
-		os.Exit(1)
-	}
-	cancel()
+	defer func() { _ = closeFn() }()
 
 	migDir := {{ printf "%q" .MigrationsDir }}
 	var migFS fs.FS
@@ -365,11 +321,9 @@ func main() {
 	}
 
 	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		DB:        db,
-		FS:        migFS,
-		Dialect:   dialect,
-		TableName: {{ printf "%q" .TableName }},
-		Models:    models,
+		Provider: provider,
+		FS:       migFS,
+		Models:   models,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mkit check: %v\n", err)
@@ -399,37 +353,6 @@ var (
 	dbHarnessTmpl      = template.Must(template.New("db_harness").Parse(dbHarnessTemplateSrc))
 	checkDBHarnessTmpl = template.Must(template.New("check_db_harness").Parse(checkDBHarnessTemplateSrc))
 )
-
-var builtInDialectImports = map[string]string{
-	"postgres":   "github.com/is-adjekofori/gokit/mkit/postgres",
-	"postgresql": "github.com/is-adjekofori/gokit/mkit/postgres",
-}
-
-var knownDriverNames = map[string]string{
-	"github.com/jackc/pgx/v5/stdlib": "pgx",
-	"github.com/jackc/pgx/v4/stdlib": "pgx",
-	"github.com/lib/pq":              "postgres",
-	"github.com/mattn/go-sqlite3":    "sqlite3",
-	"modernc.org/sqlite":             "sqlite",
-	"github.com/go-sql-driver/mysql": "mysql",
-}
-
-func resolveDialectImport(dialectName, explicitImport string) string {
-	if trimmed := strings.TrimSpace(explicitImport); trimmed != "" {
-		return trimmed
-	}
-	return builtInDialectImports[strings.ToLower(strings.TrimSpace(dialectName))]
-}
-
-func inferDriverName(explicitDriver, driverImport string) (string, error) {
-	if d := strings.TrimSpace(explicitDriver); d != "" {
-		return d, nil
-	}
-	if name, ok := knownDriverNames[strings.TrimSpace(driverImport)]; ok {
-		return name, nil
-	}
-	return "", fmt.Errorf("driver name is required for %q (pass --driver or set driver in mkit.config.yml)", driverImport)
-}
 
 func runHarness(workDir string, disc *DiscoverResult, opts harnessOptions, stdin io.Reader, stdout, stderr io.Writer) error {
 	src, err := renderHarnessSource(disc.Models, opts)
@@ -492,15 +415,12 @@ func runDBHarness(workDir, moduleDir string, opts dbHarnessOptions, stdout, stde
 func runCheckDBHarness(workDir string, disc *DiscoverResult, opts checkDBHarnessOptions, stdout, stderr io.Writer) error {
 	imports, hModels := buildHarnessModels(disc.Models)
 	data := checkDBHarnessTemplateData{
-		Imports:       imports,
-		Models:        hModels,
-		MigrationsDir: opts.MigrationsDir,
-		DialectName:   opts.DialectName,
-		DialectImport: opts.DialectImport,
-		DriverName:    opts.DriverName,
-		DriverImport:  opts.DriverImport,
-		TableName:     opts.TableName,
-		Verbose:       opts.Verbose,
+		Imports:        imports,
+		Models:         hModels,
+		MigrationsDir:  opts.MigrationsDir,
+		DialectName:    opts.DialectName,
+		ProviderImport: opts.ProviderImport,
+		Verbose:        opts.Verbose,
 	}
 
 	var buf bytes.Buffer

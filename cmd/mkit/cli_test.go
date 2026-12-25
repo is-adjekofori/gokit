@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/is-adjekofori/gokit/mkit"
 	_ "github.com/mattn/go-sqlite3"
@@ -108,32 +110,50 @@ func (*Job) Migrate(t *mkit.TableBuilder) {
 		t.Fatalf("write job.go: %v", err)
 	}
 
-	// Add a minimal custom SQLite dialect package inside the sample project so we can
-	// also test mkit up / status / down end-to-end against a real SQLite file database.
-	sqliteDir := filepath.Join(projDir, "internal", "sqlitedialect")
+	// Add a minimal custom SQLite provider package inside the sample project so we can
+	// test custom --provider-import harness execution end-to-end against a real SQLite file database.
+	sqliteDir := filepath.Join(projDir, "internal", "sqliteprovider")
 	if err := os.MkdirAll(sqliteDir, 0o755); err != nil {
-		t.Fatalf("mkdir sqlitedialect: %v", err)
+		t.Fatalf("mkdir sqliteprovider: %v", err)
 	}
-	sqliteDialectSrc := `package sqlitedialect
+	sqliteProviderSrc := `package sqliteprovider
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/is-adjekofori/gokit/mkit"
+	_ "github.com/mattn/go-sqlite3"
 )
+
+const trackingTable = "mkit_migrations"
 
 func init() {
 	_ = mkit.RegisterDialect(dialect{})
+	_ = mkit.RegisterProvider("sqlite", openProvider)
+}
+
+func openProvider(ctx context.Context, dsn string) (mkit.Provider, func() error, error) {
+	db, err := sql.Open("sqlite3", dsn)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, nil, err
+	}
+	return &provider{db: db}, db.Close, nil
 }
 
 type dialect struct{}
 
 func (dialect) Name() string        { return "sqlite" }
-func (dialect) QuoteIdent(s string) string { return ` + "`\"` + strings.ReplaceAll(s, `\"`, `\"\"`) + `\"`" + ` }
-func (dialect) Placeholder(int) string     { return "?" }
+func (dialect) quoteIdent(s string) string { return ` + "`\"` + strings.ReplaceAll(s, `\"`, `\"\"`) + `\"`" + ` }
 
-func (dialect) ColumnTypeSQL(col *mkit.Column) (string, error) {
+func (dialect) columnTypeSQL(col *mkit.Column) (string, error) {
 	switch col.Type {
 	case mkit.TypeInt, mkit.TypeInt64, mkit.TypeBool:
 		return "INTEGER", nil
@@ -142,10 +162,6 @@ func (dialect) ColumnTypeSQL(col *mkit.Column) (string, error) {
 	default:
 		return "TEXT", nil
 	}
-}
-
-func (d dialect) TableExistsQuery(tableName string) (string, []any) {
-	return "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?);", []any{tableName}
 }
 
 func (d dialect) RenderUp(cl *mkit.Changelog, prev *mkit.Schema) ([]string, error) {
@@ -160,8 +176,8 @@ func (d dialect) RenderUp(cl *mkit.Changelog, prev *mkit.Schema) ([]string, erro
 		case mkit.OpCreateTable:
 			var parts []string
 			for _, col := range op.TableDef.Columns {
-				tSQL, _ := d.ColumnTypeSQL(col)
-				line := d.QuoteIdent(col.Name) + " " + tSQL
+				tSQL, _ := d.columnTypeSQL(col)
+				line := d.quoteIdent(col.Name) + " " + tSQL
 				if col.PrimaryKey && len(op.TableDef.PrimaryKey) == 1 {
 					line += " PRIMARY KEY"
 					if col.AutoIncrement {
@@ -172,18 +188,18 @@ func (d dialect) RenderUp(cl *mkit.Changelog, prev *mkit.Schema) ([]string, erro
 				}
 				parts = append(parts, line)
 			}
-			stmts = append(stmts, fmt.Sprintf("CREATE TABLE %s (%s);", d.QuoteIdent(op.TableDef.Name), strings.Join(parts, ", ")))
+			stmts = append(stmts, fmt.Sprintf("CREATE TABLE %s (%s);", d.quoteIdent(op.TableDef.Name), strings.Join(parts, ", ")))
 		case mkit.OpAddColumn:
-			tSQL, _ := d.ColumnTypeSQL(op.Column)
-			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.Column.Name), tSQL))
+			tSQL, _ := d.columnTypeSQL(op.Column)
+			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s;", d.quoteIdent(op.Table), d.quoteIdent(op.Column.Name), tSQL))
 		case mkit.OpRenameColumn:
-			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME COLUMN %s TO %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.From), d.QuoteIdent(op.To)))
+			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME COLUMN %s TO %s;", d.quoteIdent(op.Table), d.quoteIdent(op.From), d.quoteIdent(op.To)))
 		case mkit.OpCreateIndex:
 			cols := make([]string, len(op.Index.Columns))
 			for i, c := range op.Index.Columns {
-				cols[i] = d.QuoteIdent(c)
+				cols[i] = d.quoteIdent(c)
 			}
-			stmts = append(stmts, fmt.Sprintf("CREATE INDEX %s ON %s (%s);", d.QuoteIdent(op.Index.Name), d.QuoteIdent(op.Table), strings.Join(cols, ", ")))
+			stmts = append(stmts, fmt.Sprintf("CREATE INDEX %s ON %s (%s);", d.quoteIdent(op.Index.Name), d.quoteIdent(op.Table), strings.Join(cols, ", ")))
 		}
 	}
 	return stmts, nil
@@ -199,19 +215,109 @@ func (d dialect) RenderDown(cl *mkit.Changelog, prev *mkit.Schema) ([]string, er
 		op := steps[i].Operation
 		switch op.Type {
 		case mkit.OpCreateTable:
-			stmts = append(stmts, fmt.Sprintf("DROP TABLE %s;", d.QuoteIdent(op.TableDef.Name)))
+			stmts = append(stmts, fmt.Sprintf("DROP TABLE %s;", d.quoteIdent(op.TableDef.Name)))
 		case mkit.OpAddColumn:
-			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.Column.Name)))
+			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s;", d.quoteIdent(op.Table), d.quoteIdent(op.Column.Name)))
 		case mkit.OpRenameColumn:
-			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME COLUMN %s TO %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.To), d.QuoteIdent(op.From)))
+			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME COLUMN %s TO %s;", d.quoteIdent(op.Table), d.quoteIdent(op.To), d.quoteIdent(op.From)))
 		case mkit.OpCreateIndex:
-			stmts = append(stmts, fmt.Sprintf("DROP INDEX %s;", d.QuoteIdent(op.Index.Name)))
+			stmts = append(stmts, fmt.Sprintf("DROP INDEX %s;", d.quoteIdent(op.Index.Name)))
 		}
 	}
 	return stmts, nil
 }
+
+type provider struct {
+	dialect
+	db *sql.DB
+}
+
+func (p *provider) LoadApplied(ctx context.Context) ([]mkit.AppliedRecord, error) {
+	var exists bool
+	if err := p.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?);", trackingTable).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	if !exists {
+		return nil, nil
+	}
+	rows, err := p.db.QueryContext(ctx, "SELECT \"version\", \"name\", \"checksum\", \"applied_at\" FROM \"mkit_migrations\" ORDER BY \"version\" ASC;")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	defer rows.Close()
+	var out []mkit.AppliedRecord
+	for rows.Next() {
+		var rec mkit.AppliedRecord
+		var ts string
+		if err := rows.Scan(&rec.Version, &rec.Name, &rec.Checksum, &ts); err != nil {
+			return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+		}
+		if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+			rec.AppliedAt = t
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (p *provider) ApplyUp(ctx context.Context, cl *mkit.Changelog, prev *mkit.Schema, rec mkit.AppliedRecord) ([]string, error) {
+	stmts, err := p.RenderUp(cl, prev)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?);", trackingTable).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	if !exists {
+		if _, err := tx.ExecContext(ctx, "CREATE TABLE \"mkit_migrations\" (\"version\" TEXT PRIMARY KEY, \"name\" TEXT NOT NULL, \"checksum\" TEXT NOT NULL, \"applied_at\" TEXT NOT NULL);"); err != nil {
+			return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+		}
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO \"mkit_migrations\" (\"version\", \"name\", \"checksum\", \"applied_at\") VALUES (?, ?, ?, ?);", rec.Version, rec.Name, rec.Checksum, rec.AppliedAt.UTC().Format(time.RFC3339Nano)); err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	return stmts, nil
+}
+
+func (p *provider) ApplyDown(ctx context.Context, cl *mkit.Changelog, prev *mkit.Schema, version string) ([]string, error) {
+	stmts, err := p.RenderDown(cl, prev)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, stmt := range stmts {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM \"mkit_migrations\" WHERE \"version\" = ?;", version); err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	return stmts, nil
+}
 `
-	if err := os.WriteFile(filepath.Join(sqliteDir, "sqlite.go"), []byte(sqliteDialectSrc), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(sqliteDir, "sqlite.go"), []byte(sqliteProviderSrc), 0o644); err != nil {
 		t.Fatalf("write sqlite.go: %v", err)
 	}
 
@@ -321,11 +427,11 @@ func (User) Migrate(t *mig.TableBuilder) {
 		t.Fatalf("expected ErrMissingChangelog for preview 9999, got %v", err)
 	}
 
-	// 7. mkit preview infers postgres from --dsn postgres://... and prints UP SQL only by default.
+	// 7. mkit preview with explicit --dialect postgres prints UP SQL only by default.
 	stdout.Reset()
 	stderr.Reset()
-	if err := run([]string{"preview", "0002", "--dsn", "postgres://user:pass@localhost:5432/app"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
-		t.Fatalf("mkit preview with postgres DSN failed: %v\nstderr: %s", err, stderr.String())
+	if err := run([]string{"preview", "0002", "--dialect", "postgres"}, projDir, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mkit preview with --dialect postgres failed: %v\nstderr: %s", err, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "-- [UP] 0002_rename_bio.yml (postgres)") ||
 		!strings.Contains(stdout.String(), `ALTER TABLE "users" RENAME COLUMN "bio" TO "about";`) ||
@@ -350,15 +456,14 @@ func (User) Migrate(t *mig.TableBuilder) {
 		t.Fatalf("unexpected preview --down output:\n%s", stdout.String())
 	}
 
-	// 9. End-to-end mkit up, status, and down against a real SQLite DB file,
-	// inferring dialect ("sqlite") from the .db DSN and driver ("sqlite3") from driver_import!
+	// 9. End-to-end mkit up, status, and down against a real SQLite DB file via
+	// --provider-import (zero --driver-import needed!), inferring "sqlite" from the .db DSN!
 	dbPath := filepath.Join(projDir, "app.db")
 	t.Setenv("TEST_SAMPLE_DSN", dbPath)
 
 	dbFlagsArgs := []string{
 		"--dsn-env", "TEST_SAMPLE_DSN",
-		"--driver-import", "github.com/mattn/go-sqlite3",
-		"--dialect-import", "example.com/sampleapp/internal/sqlitedialect",
+		"--provider-import", "example.com/sampleapp/internal/sqliteprovider",
 	}
 
 	// mkit up applies 0001 and 0002.
@@ -464,8 +569,7 @@ func TestCLI_CheckOfflineAndDB(t *testing.T) {
 	t.Setenv("TEST_CHECK_DSN", dbPath)
 	dbFlagsArgs := []string{
 		"--dsn-env", "TEST_CHECK_DSN",
-		"--driver-import", "github.com/mattn/go-sqlite3",
-		"--dialect-import", "example.com/sampleapp/internal/sqlitedialect",
+		"--provider-import", "example.com/sampleapp/internal/sqliteprovider",
 	}
 
 	stdout.Reset()
@@ -561,6 +665,9 @@ func TestCLI_BundledPostgresDirectResolution(t *testing.T) {
 	if !slices.Contains(sql.Drivers(), "pgx") {
 		t.Fatalf("expected bundled pgx driver in sql.Drivers(), got %v", sql.Drivers())
 	}
+	if !mkit.HasProvider("postgres") || !mkit.HasProvider("postgresql") {
+		t.Fatal("expected bundled postgres provider registered in cmd/mkit")
+	}
 
 	// Directory with NO go.mod at all — built-in postgres resolves directly in-process!
 	standaloneDir := t.TempDir()
@@ -571,43 +678,42 @@ func TestCLI_BundledPostgresDirectResolution(t *testing.T) {
 		t.Fatalf("resolveDBExecution(postgres direct): %v", err)
 	}
 	if plan.UseHarness {
-		t.Fatal("expected UseHarness=false for built-in postgres without custom driver_import")
+		t.Fatal("expected UseHarness=false for built-in postgres without custom provider_import")
 	}
-	if plan.Direct.Dialect.Name() != "postgres" || plan.Direct.DriverName != "pgx" {
-		t.Fatalf("got dialect=%q driver=%q, want postgres / pgx", plan.Direct.Dialect.Name(), plan.Direct.DriverName)
+	if plan.Direct.DialectName != "postgres" {
+		t.Fatalf("got dialect=%q, want postgres", plan.Direct.DialectName)
 	}
 
-	// Passing an unknown driver without driver_import fails clearly.
+	// Unregistered provider without --provider-import fails clearly.
 	if _, err := resolveDBExecution(standaloneDir, "up", 0, dbFlags{
-		dsn:    "postgres://user:pass@localhost:5432/app",
-		driver: "unregistered_driver",
+		dsn:     "mysql://user:pass@localhost:3306/app",
+		dialect: "mysql",
 	}); err == nil || !strings.Contains(err.Error(), "not built into cmd/mkit") {
-		t.Fatalf("expected clear error for unregistered driver, got %v", err)
+		t.Fatalf("expected clear error for unregistered provider, got %v", err)
 	}
 
-	// Passing an explicit driver_import switches to the custom harness fallback.
+	// Passing an explicit --provider-import switches to the custom harness fallback.
 	projDir := setupSampleProject(t)
 	plan, err = resolveDBExecution(projDir, "up", 0, dbFlags{
-		dsn:          "postgres://user:pass@localhost:5432/app",
-		driverImport: "github.com/lib/pq",
+		dsn:            filepath.Join(projDir, "app.db"),
+		providerImport: "example.com/sampleapp/internal/sqliteprovider",
 	})
 	if err != nil {
-		t.Fatalf("resolveDBExecution(custom driver_import): %v", err)
+		t.Fatalf("resolveDBExecution(custom provider_import): %v", err)
 	}
-	if !plan.UseHarness || plan.Harness.DriverName != "postgres" || plan.Harness.DriverImport != "github.com/lib/pq" {
+	if !plan.UseHarness || plan.Harness.DialectName != "sqlite" || plan.Harness.ProviderImport != "example.com/sampleapp/internal/sqliteprovider" {
 		t.Fatalf("unexpected custom harness plan: %+v", plan)
 	}
 }
 
-// directSQLiteTestDialect is a test-only in-process SQLite dialect used to
-// exercise cmd/mkit's direct (no-harness) up/down/status and check --db paths.
+// directSQLiteTestDialect & directSQLiteTestProvider exercise cmd/mkit's direct
+// (no-harness) in-process up/down/status and check --db paths against SQLite.
 type directSQLiteTestDialect struct{}
 
-func (directSQLiteTestDialect) Name() string        { return "sqlite_direct_test" }
-func (directSQLiteTestDialect) QuoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
-func (directSQLiteTestDialect) Placeholder(int) string     { return "?" }
+func (directSQLiteTestDialect) Name() string               { return "sqlite_direct_test" }
+func (directSQLiteTestDialect) quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
-func (directSQLiteTestDialect) ColumnTypeSQL(col *mkit.Column) (string, error) {
+func (directSQLiteTestDialect) columnTypeSQL(col *mkit.Column) (string, error) {
 	switch col.Type {
 	case mkit.TypeInt, mkit.TypeInt64, mkit.TypeBool:
 		return "INTEGER", nil
@@ -616,10 +722,6 @@ func (directSQLiteTestDialect) ColumnTypeSQL(col *mkit.Column) (string, error) {
 	default:
 		return "TEXT", nil
 	}
-}
-
-func (d directSQLiteTestDialect) TableExistsQuery(tableName string) (string, []any) {
-	return `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?);`, []any{tableName}
 }
 
 func (d directSQLiteTestDialect) RenderUp(cl *mkit.Changelog, prev *mkit.Schema) ([]string, error) {
@@ -634,8 +736,8 @@ func (d directSQLiteTestDialect) RenderUp(cl *mkit.Changelog, prev *mkit.Schema)
 		case mkit.OpCreateTable:
 			var parts []string
 			for _, col := range op.TableDef.Columns {
-				tSQL, _ := d.ColumnTypeSQL(col)
-				line := d.QuoteIdent(col.Name) + " " + tSQL
+				tSQL, _ := d.columnTypeSQL(col)
+				line := d.quoteIdent(col.Name) + " " + tSQL
 				if col.PrimaryKey && len(op.TableDef.PrimaryKey) == 1 {
 					line += " PRIMARY KEY"
 					if col.AutoIncrement {
@@ -646,13 +748,13 @@ func (d directSQLiteTestDialect) RenderUp(cl *mkit.Changelog, prev *mkit.Schema)
 				}
 				parts = append(parts, line)
 			}
-			stmts = append(stmts, fmt.Sprintf("CREATE TABLE %s (%s);", d.QuoteIdent(op.TableDef.Name), strings.Join(parts, ", ")))
+			stmts = append(stmts, fmt.Sprintf("CREATE TABLE %s (%s);", d.quoteIdent(op.TableDef.Name), strings.Join(parts, ", ")))
 		case mkit.OpCreateIndex:
 			cols := make([]string, len(op.Index.Columns))
 			for i, c := range op.Index.Columns {
-				cols[i] = d.QuoteIdent(c)
+				cols[i] = d.quoteIdent(c)
 			}
-			stmts = append(stmts, fmt.Sprintf("CREATE INDEX %s ON %s (%s);", d.QuoteIdent(op.Index.Name), d.QuoteIdent(op.Table), strings.Join(cols, ", ")))
+			stmts = append(stmts, fmt.Sprintf("CREATE INDEX %s ON %s (%s);", d.quoteIdent(op.Index.Name), d.quoteIdent(op.Table), strings.Join(cols, ", ")))
 		}
 	}
 	return stmts, nil
@@ -668,19 +770,117 @@ func (d directSQLiteTestDialect) RenderDown(cl *mkit.Changelog, prev *mkit.Schem
 		op := steps[i].Operation
 		switch op.Type {
 		case mkit.OpCreateTable:
-			stmts = append(stmts, fmt.Sprintf("DROP TABLE %s;", d.QuoteIdent(op.TableDef.Name)))
+			stmts = append(stmts, fmt.Sprintf("DROP TABLE %s;", d.quoteIdent(op.TableDef.Name)))
 		case mkit.OpCreateIndex:
-			stmts = append(stmts, fmt.Sprintf("DROP INDEX %s;", d.QuoteIdent(op.Index.Name)))
+			stmts = append(stmts, fmt.Sprintf("DROP INDEX %s;", d.quoteIdent(op.Index.Name)))
 		}
+	}
+	return stmts, nil
+}
+
+type directSQLiteTestProvider struct {
+	directSQLiteTestDialect
+	db *sql.DB
+}
+
+func (p *directSQLiteTestProvider) LoadApplied(ctx context.Context) ([]mkit.AppliedRecord, error) {
+	var exists bool
+	if err := p.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mkit_migrations');`).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	if !exists {
+		return nil, nil
+	}
+	rows, err := p.db.QueryContext(ctx, `SELECT "version", "name", "checksum", "applied_at" FROM "mkit_migrations" ORDER BY "version" ASC;`)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	defer rows.Close()
+	var out []mkit.AppliedRecord
+	for rows.Next() {
+		var rec mkit.AppliedRecord
+		var ts string
+		if err := rows.Scan(&rec.Version, &rec.Name, &rec.Checksum, &ts); err != nil {
+			return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+		}
+		if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+			rec.AppliedAt = t
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (p *directSQLiteTestProvider) ApplyUp(ctx context.Context, cl *mkit.Changelog, prev *mkit.Schema, rec mkit.AppliedRecord) ([]string, error) {
+	stmts, err := p.RenderUp(cl, prev)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mkit_migrations');`).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	if !exists {
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE "mkit_migrations" ("version" TEXT PRIMARY KEY, "name" TEXT NOT NULL, "checksum" TEXT NOT NULL, "applied_at" TEXT NOT NULL);`); err != nil {
+			return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+		}
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO "mkit_migrations" ("version", "name", "checksum", "applied_at") VALUES (?, ?, ?, ?);`,
+		rec.Version, rec.Name, rec.Checksum, rec.AppliedAt.UTC().Format(time.RFC3339Nano)); err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	return stmts, nil
+}
+
+func (p *directSQLiteTestProvider) ApplyDown(ctx context.Context, cl *mkit.Changelog, prev *mkit.Schema, version string) ([]string, error) {
+	stmts, err := p.RenderDown(cl, prev)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, stmt := range stmts {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM "mkit_migrations" WHERE "version" = ?;`, version); err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("%w: %v", mkit.ErrMigrationFailed, err)
 	}
 	return stmts, nil
 }
 
 func TestCLI_DirectInProcessUpDownStatusAndCheckDB(t *testing.T) {
 	_ = mkit.RegisterDialect(directSQLiteTestDialect{})
-	builtInDriverByDialect["sqlite_direct_test"] = "sqlite3"
-	t.Cleanup(func() {
-		delete(builtInDriverByDialect, "sqlite_direct_test")
+	_ = mkit.RegisterProvider("sqlite_direct_test", func(ctx context.Context, dsn string) (mkit.Provider, func() error, error) {
+		db, err := sql.Open("sqlite3", dsn)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := db.PingContext(ctx); err != nil {
+			_ = db.Close()
+			return nil, nil, err
+		}
+		return &directSQLiteTestProvider{db: db}, db.Close, nil
 	})
 
 	// 1. Generate changelogs in a Go project, then run direct up/status/down from

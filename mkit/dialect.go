@@ -6,34 +6,23 @@ import (
 	"sync"
 )
 
-// Dialect defines the vendor-specific SQL contract implemented for each
-// supported database engine.
+// Dialect defines the stateless, offline translation contract implemented for
+// each supported database engine.
 //
 // Vendor implementations live in dedicated subpackages (for example,
 // github.com/is-adjekofori/gokit/mkit/postgres) and translate vendor-neutral
-// [Changelog] operations into executable upward SQL while inferring downward
-// (rollback) SQL from the prior schema state.
+// [Changelog] operations into upward statements while inferring downward
+// (rollback) statements from the prior schema state.
+//
+// For live database execution and applied-migration persistence, see [Provider].
 type Dialect interface {
 	// Name returns the canonical dialect identifier (for example, "postgres").
 	Name() string
-	// QuoteIdent quotes a SQL identifier (table, column, constraint, or index
-	// name) using the vendor's quoting syntax.
-	QuoteIdent(ident string) string
-	// Placeholder returns the vendor's bind-parameter placeholder for the
-	// 1-based parameter position index (for example, "$1" on PostgreSQL or "?"
-	// on SQLite/MySQL).
-	Placeholder(index int) string
-	// ColumnTypeSQL returns the vendor-specific SQL type expression for col.
-	ColumnTypeSQL(col *Column) (string, error)
-	// TableExistsQuery returns a read-only SQL query and bind arguments that
-	// yields a single boolean row (or 0/1 integer) indicating whether tableName
-	// exists in the current database/schema.
-	TableExistsQuery(tableName string) (query string, args []any)
-	// RenderUp translates an upward Changelog into vendor-specific SQL
-	// statements given the schema state prior to applying cl.
+	// RenderUp translates an upward Changelog into vendor-specific statements
+	// given the schema state prior to applying cl.
 	RenderUp(cl *Changelog, prev *Schema) ([]string, error)
-	// RenderDown infers and renders the reverse (rollback) SQL statements for
-	// an upward Changelog given the schema state prior to applying cl.
+	// RenderDown infers and renders the reverse (rollback) statements for an
+	// upward Changelog given the schema state prior to applying cl.
 	RenderDown(cl *Changelog, prev *Schema) ([]string, error)
 }
 

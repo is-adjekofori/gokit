@@ -1,20 +1,24 @@
-// Package postgres implements the PostgreSQL [mkit.Dialect] for rendering
-// upward DDL and inferring downward (rollback) DDL from [mkit.Changelog] files.
+// Package postgres implements the PostgreSQL [mkit.Dialect] (offline SQL
+// rendering) and [mkit.Provider] (live execution and applied-migration
+// persistence over a standard [*database/sql.DB]).
 //
-// Importing this package registers the dialect under "postgres" (and alias
-// "postgresql") with [mkit.RegisterDialect] so it can be resolved via
+// Importing this package registers the offline dialect under "postgres" (and
+// alias "postgresql") with [mkit.RegisterDialect] so it can be resolved via
 // [mkit.DialectByName] or [mkit.DialectFromDSN]. Callers wiring [mkit.NewRunner]
-// can also pass [New] directly:
+// construct a live provider with [NewProvider]:
 //
 //	import (
 //		"github.com/is-adjekofori/gokit/mkit"
 //		"github.com/is-adjekofori/gokit/mkit/postgres"
 //	)
 //
+//	provider, err := postgres.NewProvider(db)
+//	if err != nil {
+//		return err
+//	}
 //	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-//		DB:      db,
-//		FS:      migFS,
-//		Dialect: postgres.New(),
+//		Provider: provider,
+//		FS:       migFS,
 //	})
 package postgres
 
@@ -52,20 +56,11 @@ func (dialect) Name() string {
 	return "postgres"
 }
 
-func (dialect) QuoteIdent(ident string) string {
+func (dialect) quoteIdent(ident string) string {
 	return `"` + strings.ReplaceAll(ident, `"`, `""`) + `"`
 }
 
-func (dialect) Placeholder(index int) string {
-	return fmt.Sprintf("$%d", index)
-}
-
-func (d dialect) TableExistsQuery(tableName string) (string, []any) {
-	return `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1);`,
-		[]any{tableName}
-}
-
-func (dialect) ColumnTypeSQL(col *mkit.Column) (string, error) {
+func (dialect) columnTypeSQL(col *mkit.Column) (string, error) {
 	if col == nil {
 		return "", fmt.Errorf("%w: nil column", mkit.ErrInvalidOperation)
 	}
@@ -173,7 +168,7 @@ func quoteLiteral(v string) string {
 func (d dialect) quoteIdentList(idents []string) string {
 	quoted := make([]string, len(idents))
 	for i, id := range idents {
-		quoted[i] = d.QuoteIdent(id)
+		quoted[i] = d.quoteIdent(id)
 	}
 	return strings.Join(quoted, ", ")
 }
@@ -183,7 +178,7 @@ func (d dialect) enumCheckExpr(colName string, values []string) string {
 	for i, v := range values {
 		lits[i] = quoteLiteral(v)
 	}
-	return fmt.Sprintf("%s IN (%s)", d.QuoteIdent(colName), strings.Join(lits, ", "))
+	return fmt.Sprintf("%s IN (%s)", d.quoteIdent(colName), strings.Join(lits, ", "))
 }
 
 // ---------- upward rendering ----------
@@ -196,7 +191,7 @@ func (d dialect) renderUpStep(s mkit.Step) ([]string, error) {
 		return d.renderCreateTable(tbl)
 
 	case mkit.OpDropTable:
-		return []string{fmt.Sprintf("DROP TABLE %s;", d.QuoteIdent(op.Table))}, nil
+		return []string{fmt.Sprintf("DROP TABLE %s;", d.quoteIdent(op.Table))}, nil
 
 	case mkit.OpRenameTable:
 		beforeTbl := s.Before.Table(op.From)
@@ -208,10 +203,10 @@ func (d dialect) renderUpStep(s mkit.Step) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		return []string{fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s;", d.QuoteIdent(op.Table), def)}, nil
+		return []string{fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s;", d.quoteIdent(op.Table), def)}, nil
 
 	case mkit.OpDropColumn:
-		return []string{fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.ColumnName))}, nil
+		return []string{fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s;", d.quoteIdent(op.Table), d.quoteIdent(op.ColumnName))}, nil
 
 	case mkit.OpRenameColumn:
 		beforeCol := s.Before.Table(op.Table).Column(op.From)
@@ -223,42 +218,42 @@ func (d dialect) renderUpStep(s mkit.Step) ([]string, error) {
 		return d.renderAlterColumn(op.Table, oldCol, newCol)
 
 	case mkit.OpDropPrimaryKey:
-		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(pkName(op.Table)))}, nil
+		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.quoteIdent(op.Table), d.quoteIdent(pkName(op.Table)))}, nil
 
 	case mkit.OpSetPrimaryKey:
 		tbl := s.After.Table(op.Table)
 		return []string{fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s PRIMARY KEY (%s);",
-			d.QuoteIdent(op.Table), d.QuoteIdent(pkName(op.Table)), d.quoteIdentList(tbl.PrimaryKey))}, nil
+			d.quoteIdent(op.Table), d.quoteIdent(pkName(op.Table)), d.quoteIdentList(tbl.PrimaryKey))}, nil
 
 	case mkit.OpAddUnique:
 		u := findUnique(s.After.Table(op.Table), op.Unique.Name)
 		return []string{fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s UNIQUE (%s);",
-			d.QuoteIdent(op.Table), d.QuoteIdent(u.Name), d.quoteIdentList(u.Columns))}, nil
+			d.quoteIdent(op.Table), d.quoteIdent(u.Name), d.quoteIdentList(u.Columns))}, nil
 
 	case mkit.OpDropUnique:
-		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.Name))}, nil
+		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.quoteIdent(op.Table), d.quoteIdent(op.Name))}, nil
 
 	case mkit.OpAddCheck:
 		c := findCheck(s.After.Table(op.Table), op.Check.Name)
 		return []string{fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s);",
-			d.QuoteIdent(op.Table), d.QuoteIdent(c.Name), c.Expr)}, nil
+			d.quoteIdent(op.Table), d.quoteIdent(c.Name), c.Expr)}, nil
 
 	case mkit.OpDropCheck:
-		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.Name))}, nil
+		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.quoteIdent(op.Table), d.quoteIdent(op.Name))}, nil
 
 	case mkit.OpAddForeignKey:
 		fk := findForeignKey(s.After.Table(op.Table), op.ForeignKey.Name)
-		return []string{fmt.Sprintf("ALTER TABLE %s ADD %s;", d.QuoteIdent(op.Table), d.renderFKConstraint(fk))}, nil
+		return []string{fmt.Sprintf("ALTER TABLE %s ADD %s;", d.quoteIdent(op.Table), d.renderFKConstraint(fk))}, nil
 
 	case mkit.OpDropForeignKey:
-		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.Name))}, nil
+		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.quoteIdent(op.Table), d.quoteIdent(op.Name))}, nil
 
 	case mkit.OpCreateIndex:
 		ix := findIndex(s.After.Table(op.Table), op.Index.Name)
 		return []string{d.renderCreateIndex(op.Table, ix)}, nil
 
 	case mkit.OpDropIndex:
-		return []string{fmt.Sprintf("DROP INDEX %s;", d.QuoteIdent(op.Name))}, nil
+		return []string{fmt.Sprintf("DROP INDEX %s;", d.quoteIdent(op.Name))}, nil
 
 	default:
 		return nil, fmt.Errorf("%w: unsupported operation type %q", mkit.ErrInvalidOperation, op.Type)
@@ -271,7 +266,7 @@ func (d dialect) renderDownStep(s mkit.Step) ([]string, error) {
 	op := s.Operation
 	switch op.Type {
 	case mkit.OpCreateTable:
-		return []string{fmt.Sprintf("DROP TABLE %s;", d.QuoteIdent(op.TableDef.Name))}, nil
+		return []string{fmt.Sprintf("DROP TABLE %s;", d.quoteIdent(op.TableDef.Name))}, nil
 
 	case mkit.OpDropTable:
 		beforeTbl := s.Before.Table(op.Table)
@@ -290,7 +285,7 @@ func (d dialect) renderDownStep(s mkit.Step) ([]string, error) {
 		return d.renderRenameTableDown(beforeTbl, op.From, op.To), nil
 
 	case mkit.OpAddColumn:
-		return []string{fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.Column.Name))}, nil
+		return []string{fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s;", d.quoteIdent(op.Table), d.quoteIdent(op.Column.Name))}, nil
 
 	case mkit.OpDropColumn:
 		beforeCol := s.Before.Table(op.Table).Column(op.ColumnName)
@@ -299,7 +294,7 @@ func (d dialect) renderDownStep(s mkit.Step) ([]string, error) {
 			return nil, err
 		}
 		stmt := fmt.Sprintf("-- WARNING: rolling back dropped column %q.%q restores the schema but not previously deleted data\nALTER TABLE %s ADD COLUMN %s;",
-			op.Table, beforeCol.Name, d.QuoteIdent(op.Table), def)
+			op.Table, beforeCol.Name, d.quoteIdent(op.Table), def)
 		return []string{stmt}, nil
 
 	case mkit.OpRenameColumn:
@@ -314,44 +309,44 @@ func (d dialect) renderDownStep(s mkit.Step) ([]string, error) {
 	case mkit.OpDropPrimaryKey:
 		beforeTbl := s.Before.Table(op.Table)
 		return []string{fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s PRIMARY KEY (%s);",
-			d.QuoteIdent(op.Table), d.QuoteIdent(pkName(op.Table)), d.quoteIdentList(beforeTbl.PrimaryKey))}, nil
+			d.quoteIdent(op.Table), d.quoteIdent(pkName(op.Table)), d.quoteIdentList(beforeTbl.PrimaryKey))}, nil
 
 	case mkit.OpSetPrimaryKey:
 		beforeTbl := s.Before.Table(op.Table)
 		stmts := []string{
-			fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(pkName(op.Table))),
+			fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.quoteIdent(op.Table), d.quoteIdent(pkName(op.Table))),
 		}
 		if len(beforeTbl.PrimaryKey) > 0 {
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s PRIMARY KEY (%s);",
-				d.QuoteIdent(op.Table), d.QuoteIdent(pkName(op.Table)), d.quoteIdentList(beforeTbl.PrimaryKey)))
+				d.quoteIdent(op.Table), d.quoteIdent(pkName(op.Table)), d.quoteIdentList(beforeTbl.PrimaryKey)))
 		}
 		return stmts, nil
 
 	case mkit.OpAddUnique:
-		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.Unique.Name))}, nil
+		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.quoteIdent(op.Table), d.quoteIdent(op.Unique.Name))}, nil
 
 	case mkit.OpDropUnique:
 		u := findUnique(s.Before.Table(op.Table), op.Name)
 		return []string{fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s UNIQUE (%s);",
-			d.QuoteIdent(op.Table), d.QuoteIdent(u.Name), d.quoteIdentList(u.Columns))}, nil
+			d.quoteIdent(op.Table), d.quoteIdent(u.Name), d.quoteIdentList(u.Columns))}, nil
 
 	case mkit.OpAddCheck:
-		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.Check.Name))}, nil
+		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.quoteIdent(op.Table), d.quoteIdent(op.Check.Name))}, nil
 
 	case mkit.OpDropCheck:
 		c := findCheck(s.Before.Table(op.Table), op.Name)
 		return []string{fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s);",
-			d.QuoteIdent(op.Table), d.QuoteIdent(c.Name), c.Expr)}, nil
+			d.quoteIdent(op.Table), d.quoteIdent(c.Name), c.Expr)}, nil
 
 	case mkit.OpAddForeignKey:
-		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.QuoteIdent(op.Table), d.QuoteIdent(op.ForeignKey.Name))}, nil
+		return []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", d.quoteIdent(op.Table), d.quoteIdent(op.ForeignKey.Name))}, nil
 
 	case mkit.OpDropForeignKey:
 		fk := findForeignKey(s.Before.Table(op.Table), op.Name)
-		return []string{fmt.Sprintf("ALTER TABLE %s ADD %s;", d.QuoteIdent(op.Table), d.renderFKConstraint(fk))}, nil
+		return []string{fmt.Sprintf("ALTER TABLE %s ADD %s;", d.quoteIdent(op.Table), d.renderFKConstraint(fk))}, nil
 
 	case mkit.OpCreateIndex:
-		return []string{fmt.Sprintf("DROP INDEX %s;", d.QuoteIdent(op.Index.Name))}, nil
+		return []string{fmt.Sprintf("DROP INDEX %s;", d.quoteIdent(op.Index.Name))}, nil
 
 	case mkit.OpDropIndex:
 		ix := findIndex(s.Before.Table(op.Table), op.Name)
@@ -375,21 +370,21 @@ func (d dialect) renderCreateTable(tbl *mkit.Table) ([]string, error) {
 	}
 	if len(tbl.PrimaryKey) > 0 {
 		items = append(items, fmt.Sprintf("    CONSTRAINT %s PRIMARY KEY (%s)",
-			d.QuoteIdent(pkName(tbl.Name)), d.quoteIdentList(tbl.PrimaryKey)))
+			d.quoteIdent(pkName(tbl.Name)), d.quoteIdentList(tbl.PrimaryKey)))
 	}
 	for _, u := range tbl.Uniques {
 		items = append(items, fmt.Sprintf("    CONSTRAINT %s UNIQUE (%s)",
-			d.QuoteIdent(u.Name), d.quoteIdentList(u.Columns)))
+			d.quoteIdent(u.Name), d.quoteIdentList(u.Columns)))
 	}
 	for _, c := range tbl.Checks {
 		items = append(items, fmt.Sprintf("    CONSTRAINT %s CHECK (%s)",
-			d.QuoteIdent(c.Name), c.Expr))
+			d.quoteIdent(c.Name), c.Expr))
 	}
 	for _, fk := range tbl.ForeignKeys {
 		items = append(items, "    "+d.renderFKConstraint(fk))
 	}
 
-	createStmt := fmt.Sprintf("CREATE TABLE %s (\n%s\n);", d.QuoteIdent(tbl.Name), strings.Join(items, ",\n"))
+	createStmt := fmt.Sprintf("CREATE TABLE %s (\n%s\n);", d.quoteIdent(tbl.Name), strings.Join(items, ",\n"))
 	stmts := make([]string, 0, 1+len(tbl.Indexes))
 	stmts = append(stmts, createStmt)
 	for _, ix := range tbl.Indexes {
@@ -402,12 +397,12 @@ func (d dialect) renderColumnDef(tableName string, col *mkit.Column) (string, er
 	if col.AutoIncrement && col.Default != "" {
 		return "", fmt.Errorf("%w: table %q, column %q: postgres does not allow both AutoIncrement and Default", mkit.ErrInvalidOperation, tableName, col.Name)
 	}
-	typeSQL, err := d.ColumnTypeSQL(col)
+	typeSQL, err := d.columnTypeSQL(col)
 	if err != nil {
 		return "", err
 	}
 
-	parts := []string{d.QuoteIdent(col.Name), typeSQL}
+	parts := []string{d.quoteIdent(col.Name), typeSQL}
 	if col.AutoIncrement {
 		parts = append(parts, "GENERATED BY DEFAULT AS IDENTITY")
 	}
@@ -418,16 +413,16 @@ func (d dialect) renderColumnDef(tableName string, col *mkit.Column) (string, er
 		parts = append(parts, "DEFAULT "+col.Default)
 	}
 	if col.Unique {
-		parts = append(parts, fmt.Sprintf("CONSTRAINT %s UNIQUE", d.QuoteIdent(colUniqueName(tableName, col.Name))))
+		parts = append(parts, fmt.Sprintf("CONSTRAINT %s UNIQUE", d.quoteIdent(colUniqueName(tableName, col.Name))))
 	}
 	if col.Type == mkit.TypeEnum {
 		parts = append(parts, fmt.Sprintf("CONSTRAINT %s CHECK (%s)",
-			d.QuoteIdent(enumCheckName(tableName, col.Name)),
+			d.quoteIdent(enumCheckName(tableName, col.Name)),
 			d.enumCheckExpr(col.Name, col.EnumValues)))
 	}
 	if col.Check != "" {
 		parts = append(parts, fmt.Sprintf("CONSTRAINT %s CHECK (%s)",
-			d.QuoteIdent(colCheckName(tableName, col.Name)), col.Check))
+			d.quoteIdent(colCheckName(tableName, col.Name)), col.Check))
 	}
 	return strings.Join(parts, " "), nil
 }
@@ -435,10 +430,10 @@ func (d dialect) renderColumnDef(tableName string, col *mkit.Column) (string, er
 func (d dialect) renderFKConstraint(fk *mkit.ForeignKey) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s (%s)",
-		d.QuoteIdent(fk.Name),
-		d.QuoteIdent(fk.Column),
-		d.QuoteIdent(fk.RefTable),
-		d.QuoteIdent(fk.RefColumn),
+		d.quoteIdent(fk.Name),
+		d.quoteIdent(fk.Column),
+		d.quoteIdent(fk.RefTable),
+		d.quoteIdent(fk.RefColumn),
 	)
 	if fk.OnDelete != "" {
 		fmt.Fprintf(&b, " ON DELETE %s", fk.OnDelete)
@@ -456,32 +451,32 @@ func (d dialect) renderCreateIndex(tableName string, ix *mkit.Index) string {
 	}
 	return fmt.Sprintf("CREATE %s %s ON %s (%s);",
 		kind,
-		d.QuoteIdent(ix.Name),
-		d.QuoteIdent(tableName),
+		d.quoteIdent(ix.Name),
+		d.quoteIdent(tableName),
 		d.quoteIdentList(ix.Columns),
 	)
 }
 
 func (d dialect) renderRenameTableUp(beforeTbl *mkit.Table, from, to string) []string {
 	stmts := []string{
-		fmt.Sprintf("ALTER TABLE %s RENAME TO %s;", d.QuoteIdent(from), d.QuoteIdent(to)),
+		fmt.Sprintf("ALTER TABLE %s RENAME TO %s;", d.quoteIdent(from), d.quoteIdent(to)),
 	}
 	if len(beforeTbl.PrimaryKey) > 0 {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-			d.QuoteIdent(to), d.QuoteIdent(pkName(from)), d.QuoteIdent(pkName(to))))
+			d.quoteIdent(to), d.quoteIdent(pkName(from)), d.quoteIdent(pkName(to))))
 	}
 	for _, col := range beforeTbl.Columns {
 		if col.Unique {
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-				d.QuoteIdent(to), d.QuoteIdent(colUniqueName(from, col.Name)), d.QuoteIdent(colUniqueName(to, col.Name))))
+				d.quoteIdent(to), d.quoteIdent(colUniqueName(from, col.Name)), d.quoteIdent(colUniqueName(to, col.Name))))
 		}
 		if col.Type == mkit.TypeEnum {
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-				d.QuoteIdent(to), d.QuoteIdent(enumCheckName(from, col.Name)), d.QuoteIdent(enumCheckName(to, col.Name))))
+				d.quoteIdent(to), d.quoteIdent(enumCheckName(from, col.Name)), d.quoteIdent(enumCheckName(to, col.Name))))
 		}
 		if col.Check != "" {
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-				d.QuoteIdent(to), d.QuoteIdent(colCheckName(from, col.Name)), d.QuoteIdent(colCheckName(to, col.Name))))
+				d.quoteIdent(to), d.quoteIdent(colCheckName(from, col.Name)), d.quoteIdent(colCheckName(to, col.Name))))
 		}
 	}
 	return stmts
@@ -493,41 +488,41 @@ func (d dialect) renderRenameTableDown(beforeTbl *mkit.Table, from, to string) [
 		col := beforeTbl.Columns[i]
 		if col.Check != "" {
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-				d.QuoteIdent(to), d.QuoteIdent(colCheckName(to, col.Name)), d.QuoteIdent(colCheckName(from, col.Name))))
+				d.quoteIdent(to), d.quoteIdent(colCheckName(to, col.Name)), d.quoteIdent(colCheckName(from, col.Name))))
 		}
 		if col.Type == mkit.TypeEnum {
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-				d.QuoteIdent(to), d.QuoteIdent(enumCheckName(to, col.Name)), d.QuoteIdent(enumCheckName(from, col.Name))))
+				d.quoteIdent(to), d.quoteIdent(enumCheckName(to, col.Name)), d.quoteIdent(enumCheckName(from, col.Name))))
 		}
 		if col.Unique {
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-				d.QuoteIdent(to), d.QuoteIdent(colUniqueName(to, col.Name)), d.QuoteIdent(colUniqueName(from, col.Name))))
+				d.quoteIdent(to), d.quoteIdent(colUniqueName(to, col.Name)), d.quoteIdent(colUniqueName(from, col.Name))))
 		}
 	}
 	if len(beforeTbl.PrimaryKey) > 0 {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-			d.QuoteIdent(to), d.QuoteIdent(pkName(to)), d.QuoteIdent(pkName(from))))
+			d.quoteIdent(to), d.quoteIdent(pkName(to)), d.quoteIdent(pkName(from))))
 	}
-	stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME TO %s;", d.QuoteIdent(to), d.QuoteIdent(from)))
+	stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME TO %s;", d.quoteIdent(to), d.quoteIdent(from)))
 	return stmts
 }
 
 func (d dialect) renderRenameColumnUp(tableName string, beforeCol *mkit.Column, from, to string) []string {
 	stmts := []string{
 		fmt.Sprintf("ALTER TABLE %s RENAME COLUMN %s TO %s;",
-			d.QuoteIdent(tableName), d.QuoteIdent(from), d.QuoteIdent(to)),
+			d.quoteIdent(tableName), d.quoteIdent(from), d.quoteIdent(to)),
 	}
 	if beforeCol.Unique {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-			d.QuoteIdent(tableName), d.QuoteIdent(colUniqueName(tableName, from)), d.QuoteIdent(colUniqueName(tableName, to))))
+			d.quoteIdent(tableName), d.quoteIdent(colUniqueName(tableName, from)), d.quoteIdent(colUniqueName(tableName, to))))
 	}
 	if beforeCol.Type == mkit.TypeEnum {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-			d.QuoteIdent(tableName), d.QuoteIdent(enumCheckName(tableName, from)), d.QuoteIdent(enumCheckName(tableName, to))))
+			d.quoteIdent(tableName), d.quoteIdent(enumCheckName(tableName, from)), d.quoteIdent(enumCheckName(tableName, to))))
 	}
 	if beforeCol.Check != "" {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-			d.QuoteIdent(tableName), d.QuoteIdent(colCheckName(tableName, from)), d.QuoteIdent(colCheckName(tableName, to))))
+			d.quoteIdent(tableName), d.quoteIdent(colCheckName(tableName, from)), d.quoteIdent(colCheckName(tableName, to))))
 	}
 	return stmts
 }
@@ -536,18 +531,18 @@ func (d dialect) renderRenameColumnDown(tableName string, beforeCol *mkit.Column
 	var stmts []string
 	if beforeCol.Check != "" {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-			d.QuoteIdent(tableName), d.QuoteIdent(colCheckName(tableName, to)), d.QuoteIdent(colCheckName(tableName, from))))
+			d.quoteIdent(tableName), d.quoteIdent(colCheckName(tableName, to)), d.quoteIdent(colCheckName(tableName, from))))
 	}
 	if beforeCol.Type == mkit.TypeEnum {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-			d.QuoteIdent(tableName), d.QuoteIdent(enumCheckName(tableName, to)), d.QuoteIdent(enumCheckName(tableName, from))))
+			d.quoteIdent(tableName), d.quoteIdent(enumCheckName(tableName, to)), d.quoteIdent(enumCheckName(tableName, from))))
 	}
 	if beforeCol.Unique {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME CONSTRAINT %s TO %s;",
-			d.QuoteIdent(tableName), d.QuoteIdent(colUniqueName(tableName, to)), d.QuoteIdent(colUniqueName(tableName, from))))
+			d.quoteIdent(tableName), d.quoteIdent(colUniqueName(tableName, to)), d.quoteIdent(colUniqueName(tableName, from))))
 	}
 	stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RENAME COLUMN %s TO %s;",
-		d.QuoteIdent(tableName), d.QuoteIdent(to), d.QuoteIdent(from)))
+		d.quoteIdent(tableName), d.quoteIdent(to), d.quoteIdent(from)))
 	return stmts
 }
 
@@ -556,17 +551,17 @@ func (d dialect) renderAlterColumn(tableName string, oldCol, newCol *mkit.Column
 		return nil, fmt.Errorf("%w: table %q, column %q: postgres does not allow both AutoIncrement and Default", mkit.ErrInvalidOperation, tableName, newCol.Name)
 	}
 
-	oldTypeSQL, err := d.ColumnTypeSQL(oldCol)
+	oldTypeSQL, err := d.columnTypeSQL(oldCol)
 	if err != nil {
 		return nil, err
 	}
-	newTypeSQL, err := d.ColumnTypeSQL(newCol)
+	newTypeSQL, err := d.columnTypeSQL(newCol)
 	if err != nil {
 		return nil, err
 	}
 
-	tblQ := d.QuoteIdent(tableName)
-	colQ := d.QuoteIdent(newCol.Name)
+	tblQ := d.quoteIdent(tableName)
+	colQ := d.quoteIdent(newCol.Name)
 
 	typeChanged := oldTypeSQL != newTypeSQL
 	baseTypeChanged := oldCol.Type != newCol.Type
@@ -592,15 +587,15 @@ func (d dialect) renderAlterColumn(tableName string, oldCol, newCol *mkit.Column
 
 	// 3. Drop old enum / check constraints before type change or update.
 	if oldHasEnum && (enumChanged || typeChanged) {
-		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", tblQ, d.QuoteIdent(enumCheckName(tableName, oldCol.Name))))
+		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", tblQ, d.quoteIdent(enumCheckName(tableName, oldCol.Name))))
 	}
 	if oldCol.Check != "" && checkChanged {
-		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", tblQ, d.QuoteIdent(colCheckName(tableName, oldCol.Name))))
+		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", tblQ, d.quoteIdent(colCheckName(tableName, oldCol.Name))))
 	}
 
 	// 4. Drop removed single-column UNIQUE constraint.
 	if oldCol.Unique && !newCol.Unique {
-		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", tblQ, d.QuoteIdent(colUniqueName(tableName, oldCol.Name))))
+		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", tblQ, d.quoteIdent(colUniqueName(tableName, oldCol.Name))))
 	}
 
 	// 5. Alter column data type.
@@ -635,15 +630,15 @@ func (d dialect) renderAlterColumn(tableName string, oldCol, newCol *mkit.Column
 	// 9. Add new/updated single-column UNIQUE, enum CHECK, and column CHECK constraints.
 	if !oldCol.Unique && newCol.Unique {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s UNIQUE (%s);",
-			tblQ, d.QuoteIdent(colUniqueName(tableName, newCol.Name)), colQ))
+			tblQ, d.quoteIdent(colUniqueName(tableName, newCol.Name)), colQ))
 	}
 	if newHasEnum && (enumChanged || typeChanged) {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s);",
-			tblQ, d.QuoteIdent(enumCheckName(tableName, newCol.Name)), d.enumCheckExpr(newCol.Name, newCol.EnumValues)))
+			tblQ, d.quoteIdent(enumCheckName(tableName, newCol.Name)), d.enumCheckExpr(newCol.Name, newCol.EnumValues)))
 	}
 	if newCol.Check != "" && checkChanged {
 		stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s);",
-			tblQ, d.QuoteIdent(colCheckName(tableName, newCol.Name)), newCol.Check))
+			tblQ, d.quoteIdent(colCheckName(tableName, newCol.Name)), newCol.Check))
 	}
 
 	return stmts, nil

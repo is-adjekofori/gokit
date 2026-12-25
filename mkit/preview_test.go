@@ -13,6 +13,7 @@ import (
 
 func TestPreview_OfflineUpAndDownAndErrors(t *testing.T) {
 	dir := t.TempDir()
+	prov := newMemProvider()
 
 	v1 := migratorFunc(func(t *mkit.TableBuilder) {
 		t.TableName("users")
@@ -47,7 +48,7 @@ func TestPreview_OfflineUpAndDownAndErrors(t *testing.T) {
 	}
 
 	// Preview middle version 0002 via standalone PreviewDir: replays 0001 to infer DOWN accurately.
-	p2, err := mkit.PreviewDir(dir, sqliteTestDialect{}, "0002")
+	p2, err := mkit.PreviewDir(dir, prov, "0002")
 	if err != nil {
 		t.Fatalf("PreviewDir(0002): %v", err)
 	}
@@ -56,51 +57,49 @@ func TestPreview_OfflineUpAndDownAndErrors(t *testing.T) {
 	}
 	upSQL := strings.Join(p2.Up, "\n")
 	downSQL := strings.Join(p2.Down, "\n")
-	if !strings.Contains(upSQL, `RENAME COLUMN "bio" TO "about"`) || !strings.Contains(upSQL, `CREATE INDEX`) {
-		t.Fatalf("unexpected Up SQL:\n%s", upSQL)
+	if !strings.Contains(upSQL, `RENAME COLUMN "users"."bio" TO "about"`) || !strings.Contains(upSQL, `CREATE INDEX`) {
+		t.Fatalf("unexpected Up statements:\n%s", upSQL)
 	}
-	if !strings.Contains(downSQL, `RENAME COLUMN "about" TO "bio"`) || !strings.Contains(downSQL, `DROP INDEX`) {
-		t.Fatalf("unexpected Down SQL:\n%s", downSQL)
+	if !strings.Contains(downSQL, `RENAME COLUMN "users"."about" TO "bio"`) || !strings.Contains(downSQL, `DROP INDEX`) {
+		t.Fatalf("unexpected Down statements:\n%s", downSQL)
 	}
 
-	// Runner.Preview is completely offline: succeeds even when the DB handle is already closed!
-	db := openTestSQLite(t)
+	// Runner.Preview is completely offline: succeeds even when LoadApplied would fail!
+	prov.loadErr = errors.New("database unreachable")
 	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		DB:      db,
-		FS:      os.DirFS(dir),
-		Dialect: sqliteTestDialect{},
+		Provider: prov,
+		FS:       os.DirFS(dir),
 	})
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
 	}
-	_ = db.Close()
 
 	p3, err := runner.Preview("0003")
 	if err != nil {
-		t.Fatalf("Runner.Preview(0003) on closed DB failed: %v", err)
+		t.Fatalf("Runner.Preview(0003) failed: %v", err)
 	}
-	if p3.Version != "0003" || !strings.Contains(strings.Join(p3.Up, "\n"), `ADD COLUMN "phone"`) {
+	if p3.Version != "0003" || !strings.Contains(strings.Join(p3.Up, "\n"), `ADD COLUMN "users"."phone"`) {
 		t.Fatalf("unexpected Runner.Preview(0003): %+v", p3)
 	}
 
 	// Missing version returns ErrMissingChangelog.
-	if _, err := mkit.Preview(os.DirFS(dir), sqliteTestDialect{}, "9999"); !errors.Is(err, mkit.ErrMissingChangelog) {
+	if _, err := mkit.Preview(os.DirFS(dir), prov, "9999"); !errors.Is(err, mkit.ErrMissingChangelog) {
 		t.Fatalf("Preview(9999) = %v, want ErrMissingChangelog", err)
 	}
 
 	// Missing directory returns ErrMissingChangelog.
-	if _, err := mkit.PreviewDir(filepath.Join(dir, "does_not_exist"), sqliteTestDialect{}, "0001"); !errors.Is(err, mkit.ErrMissingChangelog) {
+	if _, err := mkit.PreviewDir(filepath.Join(dir, "does_not_exist"), prov, "0001"); !errors.Is(err, mkit.ErrMissingChangelog) {
 		t.Fatalf("PreviewDir(missing dir) = %v, want ErrMissingChangelog", err)
 	}
 
 	// Input validation errors.
-	if _, err := mkit.Preview(nil, sqliteTestDialect{}, "0001"); err == nil {
+	if _, err := mkit.Preview(nil, prov, "0001"); err == nil {
 		t.Fatal("expected error for nil fsys")
 	}
 	if _, err := mkit.Preview(fstest.MapFS{}, nil, "0001"); err == nil {
 		t.Fatal("expected error for nil dialect")
 	}
-	if _, err := mkit.Preview(fstest.MapFS{}, sqliteTestDialect{}, "   "); !errors.Is(err, mkit.ErrInvalidOperation) {
+	if _, err := mkit.Preview(fstest.MapFS{}, prov, "   "); !errors.Is(err, mkit.ErrInvalidOperation) {
 		t.Fatalf("Preview(empty version) = %v, want ErrInvalidOperation", err)
 	}
 }

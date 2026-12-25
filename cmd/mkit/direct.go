@@ -9,28 +9,40 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/is-adjekofori/gokit/mkit"
+	"github.com/is-adjekofori/gokit/mkit/postgres"
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-// builtInDriverByDialect maps built-in dialect names to the database/sql driver
-// bundled directly inside cmd/mkit so up/down/status and check --db run
-// in-process with zero driver_import configuration or Go toolchain requirement.
-var builtInDriverByDialect = map[string]string{
-	"postgres":   "pgx",
-	"postgresql": "pgx",
+func init() {
+	_ = mkit.RegisterProvider("postgres", openBundledPostgres, "postgresql")
+}
+
+func openBundledPostgres(ctx context.Context, dsn string) (mkit.Provider, func() error, error) {
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open postgres database: %w", err)
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, nil, fmt.Errorf("ping postgres database: %w", err)
+	}
+	provider, err := postgres.NewProvider(db)
+	if err != nil {
+		_ = db.Close()
+		return nil, nil, err
+	}
+	return provider, db.Close, nil
 }
 
 type directDBOptions struct {
 	Action        string // "up", "down", "status", or "check"
 	MigrationsDir string
-	Dialect       mkit.Dialect
-	DriverName    string
-	TableName     string
+	DialectName   string
 	Steps         int
 	DSN           string
 }
@@ -63,20 +75,11 @@ func resolveDBExecution(workDir, action string, steps int, f dbFlags) (*dbExecut
 	if f.dialect != "" {
 		cfg.Dialect = f.dialect
 	}
-	if f.dialectImport != "" {
-		cfg.DialectImport = f.dialectImport
+	if f.providerImport != "" {
+		cfg.ProviderImport = f.providerImport
 	}
 	if f.dsnEnv != "" {
 		cfg.DSNEnv = f.dsnEnv
-	}
-	if f.driver != "" {
-		cfg.Driver = f.driver
-	}
-	if f.driverImport != "" {
-		cfg.DriverImport = f.driverImport
-	}
-	if f.tableName != "" {
-		cfg.TableName = f.tableName
 	}
 
 	dsn, err := resolveDSN(f.dsn, cfg.DSNEnv)
@@ -91,28 +94,14 @@ func resolveDBExecution(workDir, action string, steps int, f dbFlags) (*dbExecut
 
 	migDir := resolvePath(workDir, cfg.MigrationsDir)
 
-	// Fast path: run directly in-process whenever no custom dialect_import or
-	// driver_import was requested and the dialect is built into cmd/mkit.
-	if cfg.DialectImport == "" && cfg.DriverImport == "" {
-		key := strings.ToLower(strings.TrimSpace(dialectName))
-		bundledDriver, hasBundledDriver := builtInDriverByDialect[key]
-		dialect, dialectErr := mkit.DialectByName(dialectName)
-		if dialectErr != nil || !hasBundledDriver {
+	// Fast path: run directly in-process whenever no custom provider_import was
+	// requested and a provider is built into cmd/mkit.
+	if cfg.ProviderImport == "" {
+		if !mkit.HasProvider(dialectName) {
 			return nil, fmt.Errorf(
-				"dialect %q does not have a built-in driver in cmd/mkit (pass --dialect-import and --driver-import or configure them in %s)",
+				"provider %q is not built into cmd/mkit (pass --provider-import or set provider_import in %s)",
 				dialectName, defaultConfigFilename,
 			)
-		}
-
-		driverName := bundledDriver
-		if cfg.Driver != "" {
-			if !slices.Contains(sql.Drivers(), cfg.Driver) {
-				return nil, fmt.Errorf(
-					"driver %q is not built into cmd/mkit (pass --driver-import or set driver_import in %s)",
-					cfg.Driver, defaultConfigFilename,
-				)
-			}
-			driverName = cfg.Driver
 		}
 
 		return &dbExecutionPlan{
@@ -120,28 +109,15 @@ func resolveDBExecution(workDir, action string, steps int, f dbFlags) (*dbExecut
 			Direct: directDBOptions{
 				Action:        action,
 				MigrationsDir: migDir,
-				Dialect:       dialect,
-				DriverName:    driverName,
-				TableName:     cfg.TableName,
+				DialectName:   dialectName,
 				Steps:         steps,
 				DSN:           dsn,
 			},
 		}, nil
 	}
 
-	// Custom fallback: user explicitly configured a custom dialect_import or
-	// driver_import, so run the ephemeral project harness inside their module.
-	dialectImport := resolveDialectImport(dialectName, cfg.DialectImport)
-	if dialectImport == "" {
-		return nil, fmt.Errorf("no Go import path known for dialect %q (pass --dialect-import or set dialect_import in %s)", dialectName, defaultConfigFilename)
-	}
-	if cfg.DriverImport == "" {
-		return nil, fmt.Errorf("driver_import is required when using a custom dialect_import (pass --driver-import or set driver_import in %s, e.g. github.com/jackc/pgx/v5/stdlib)", defaultConfigFilename)
-	}
-	driverName, err := inferDriverName(cfg.Driver, cfg.DriverImport)
-	if err != nil {
-		return nil, err
-	}
+	// Custom fallback: user explicitly configured a custom provider_import, so
+	// run the ephemeral project harness inside their module.
 	modDir, err := findModuleDir(workDir)
 	if err != nil {
 		return nil, err
@@ -151,15 +127,12 @@ func resolveDBExecution(workDir, action string, steps int, f dbFlags) (*dbExecut
 		UseHarness: true,
 		ModuleDir:  modDir,
 		Harness: dbHarnessOptions{
-			Action:        action,
-			MigrationsDir: migDir,
-			DialectName:   dialectName,
-			DialectImport: dialectImport,
-			DriverName:    driverName,
-			DriverImport:  cfg.DriverImport,
-			TableName:     cfg.TableName,
-			Steps:         steps,
-			DSN:           dsn,
+			Action:         action,
+			MigrationsDir:  migDir,
+			DialectName:    dialectName,
+			ProviderImport: cfg.ProviderImport,
+			Steps:          steps,
+			DSN:            dsn,
 		},
 	}, nil
 }
@@ -181,18 +154,10 @@ func openMigrationsFS(migDir string, allowMissing bool) (fs.FS, error) {
 	return os.DirFS(migDir), nil
 }
 
-func openDirectDB(driverName, dsn string) (*sql.DB, error) {
-	db, err := sql.Open(driverName, dsn)
-	if err != nil {
-		return nil, fmt.Errorf("open database: %w", err)
-	}
-	pingCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func openDirectProvider(dialectName, dsn string) (mkit.Provider, func() error, error) {
+	openCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := db.PingContext(pingCtx); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("ping database: %w", err)
-	}
-	return db, nil
+	return mkit.OpenProvider(openCtx, dialectName, dsn)
 }
 
 func runDirectDB(opts directDBOptions, stdout io.Writer) error {
@@ -201,17 +166,15 @@ func runDirectDB(opts directDBOptions, stdout io.Writer) error {
 		return err
 	}
 
-	db, err := openDirectDB(opts.DriverName, opts.DSN)
+	provider, closeFn, err := openDirectProvider(opts.DialectName, opts.DSN)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
+	defer func() { _ = closeFn() }()
 
 	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		DB:        db,
-		FS:        migFS,
-		Dialect:   opts.Dialect,
-		TableName: opts.TableName,
+		Provider: provider,
+		FS:       migFS,
 	})
 	if err != nil {
 		return err
@@ -275,7 +238,7 @@ func runDirectDB(opts directDBOptions, stdout io.Writer) error {
 
 func runDirectCheckDB(workDir string, disc *DiscoverResult, opts directDBOptions, verbose bool, stdout, stderr io.Writer) error {
 	// 1. Collect the schema declared by the user's Go models via the lightweight
-	//    model-only harness (zero SQL driver dependencies needed in user module).
+	//    model-only harness (zero provider/driver dependencies needed in user module).
 	var schemaBuf bytes.Buffer
 	if err := runHarness(workDir, disc, harnessOptions{
 		Action: "inspect",
@@ -288,24 +251,22 @@ func runDirectCheckDB(workDir string, disc *DiscoverResult, opts directDBOptions
 		return err
 	}
 
-	// 2. Connect directly in-process using cmd/mkit's bundled driver and verify
-	//    both DB <-> Changelogs and Changelogs <-> Models.
+	// 2. Connect directly in-process using cmd/mkit's registered provider and
+	//    verify both DB <-> Changelogs and Changelogs <-> Models.
 	migFS, err := openMigrationsFS(opts.MigrationsDir, true)
 	if err != nil {
 		return err
 	}
 
-	db, err := openDirectDB(opts.DriverName, opts.DSN)
+	provider, closeFn, err := openDirectProvider(opts.DialectName, opts.DSN)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
+	defer func() { _ = closeFn() }()
 
 	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		DB:        db,
-		FS:        migFS,
-		Dialect:   opts.Dialect,
-		TableName: opts.TableName,
+		Provider: provider,
+		FS:       migFS,
 	})
 	if err != nil {
 		return err

@@ -17,15 +17,12 @@ const defaultConfigFilename = "mkit.config.yml"
 
 // Config holds project-level defaults loaded from mkit.config.yml (overridable by CLI flags).
 type Config struct {
-	Dialect       string   `yaml:"dialect,omitempty"`
-	DialectImport string   `yaml:"dialect_import,omitempty"`
-	MigrationsDir string   `yaml:"migrations_dir"`
-	Numbering     string   `yaml:"numbering"`
-	Packages      []string `yaml:"packages"`
-	Driver        string   `yaml:"driver,omitempty"`
-	DriverImport  string   `yaml:"driver_import,omitempty"`
-	DSNEnv        string   `yaml:"dsn_env,omitempty"`
-	TableName     string   `yaml:"table_name,omitempty"`
+	Dialect        string   `yaml:"dialect,omitempty"`
+	ProviderImport string   `yaml:"provider_import,omitempty"`
+	MigrationsDir  string   `yaml:"migrations_dir"`
+	Numbering      string   `yaml:"numbering"`
+	Packages       []string `yaml:"packages"`
+	DSNEnv         string   `yaml:"dsn_env,omitempty"`
 }
 
 func defaultConfig() *Config {
@@ -64,8 +61,8 @@ func loadConfig(workDir, cfgPath string, explicit bool) (*Config, error) {
 	if v := strings.TrimSpace(parsed.Dialect); v != "" {
 		cfg.Dialect = v
 	}
-	if v := strings.TrimSpace(parsed.DialectImport); v != "" {
-		cfg.DialectImport = v
+	if v := strings.TrimSpace(parsed.ProviderImport); v != "" {
+		cfg.ProviderImport = v
 	}
 	if v := strings.TrimSpace(parsed.MigrationsDir); v != "" {
 		cfg.MigrationsDir = v
@@ -76,17 +73,8 @@ func loadConfig(workDir, cfgPath string, explicit bool) (*Config, error) {
 	if len(parsed.Packages) > 0 {
 		cfg.Packages = parsed.Packages
 	}
-	if v := strings.TrimSpace(parsed.Driver); v != "" {
-		cfg.Driver = v
-	}
-	if v := strings.TrimSpace(parsed.DriverImport); v != "" {
-		cfg.DriverImport = v
-	}
 	if v := strings.TrimSpace(parsed.DSNEnv); v != "" {
 		cfg.DSNEnv = v
-	}
-	if v := strings.TrimSpace(parsed.TableName); v != "" {
-		cfg.TableName = v
 	}
 	return cfg, nil
 }

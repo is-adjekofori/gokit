@@ -59,95 +59,73 @@ func TestInitRegistrationAndDSNInference(t *testing.T) {
 	}
 }
 
-func TestPlaceholderTableExistsAndMigrationsTableDDL(t *testing.T) {
-	pg := postgres.New()
-	if pg.Placeholder(1) != "$1" || pg.Placeholder(4) != "$4" {
-		t.Fatalf("unexpected placeholders: %q, %q", pg.Placeholder(1), pg.Placeholder(4))
-	}
-
-	q, args := pg.TableExistsQuery(mkit.DefaultMigrationsTable)
-	wantQ := `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1);`
-	if q != wantQ || len(args) != 1 || args[0] != mkit.DefaultMigrationsTable {
-		t.Fatalf("TableExistsQuery = (%q, %v), want (%q, [%q])", q, args, wantQ, mkit.DefaultMigrationsTable)
-	}
-
-	tbl := mkit.MigrationsTableSchema(mkit.DefaultMigrationsTable)
-	cl := &mkit.Changelog{
-		Version: mkit.ChangelogVersion,
-		Operations: []mkit.Operation{{
-			Type:     mkit.OpCreateTable,
-			Table:    tbl.Name,
-			TableDef: tbl,
-		}},
-	}
-	stmts, err := pg.RenderUp(cl, &mkit.Schema{Version: mkit.SchemaVersion})
-	if err != nil {
-		t.Fatalf("RenderUp(MigrationsTableSchema) failed: %v", err)
-	}
-	want := `CREATE TABLE "mkit_migrations" (` + "\n" +
-		`    "version" VARCHAR(255) NOT NULL,` + "\n" +
-		`    "name" VARCHAR(255) NOT NULL,` + "\n" +
-		`    "checksum" VARCHAR(128) NOT NULL,` + "\n" +
-		`    "applied_at" TIMESTAMPTZ NOT NULL,` + "\n" +
-		`    CONSTRAINT "pk_mkit_migrations" PRIMARY KEY ("version")` + "\n" +
-		`);`
-	if len(stmts) != 1 || stmts[0] != want {
-		t.Fatalf("RenderUp(MigrationsTableSchema) mismatch:\ngot:\n%v\nwant:\n%s", stmts, want)
-	}
-}
-
-func TestQuoteIdentAndColumnTypes(t *testing.T) {
+func TestQuoteIdentAndColumnTypesViaRenderUp(t *testing.T) {
 	pg := postgres.New()
 
-	if got := pg.QuoteIdent("users"); got != `"users"` {
-		t.Errorf("QuoteIdent(users) = %s", got)
-	}
-	if got := pg.QuoteIdent(`weird"name`); got != `"weird""name"` {
-		t.Errorf("QuoteIdent(weird\"name) = %s", got)
-	}
-
+	// Verify identifier escaping (including embedded double quotes) and every column type.
 	typeTests := []struct {
 		name string
 		col  *mkit.Column
 		want string
 	}{
-		{"string text", &mkit.Column{Name: "a", Type: mkit.TypeString}, "TEXT"},
-		{"string varchar", &mkit.Column{Name: "a", Type: mkit.TypeString, MaxLen: 120}, "VARCHAR(120)"},
-		{"int", &mkit.Column{Name: "a", Type: mkit.TypeInt}, "INTEGER"},
-		{"int64", &mkit.Column{Name: "a", Type: mkit.TypeInt64}, "BIGINT"},
-		{"float64", &mkit.Column{Name: "a", Type: mkit.TypeFloat64}, "DOUBLE PRECISION"},
-		{"decimal", &mkit.Column{Name: "a", Type: mkit.TypeDecimal, Precision: 10, Scale: 2}, "NUMERIC(10, 2)"},
-		{"bool", &mkit.Column{Name: "a", Type: mkit.TypeBool}, "BOOLEAN"},
-		{"datetime", &mkit.Column{Name: "a", Type: mkit.TypeDateTime}, "TIMESTAMPTZ"},
-		{"date", &mkit.Column{Name: "a", Type: mkit.TypeDate}, "DATE"},
-		{"bytes", &mkit.Column{Name: "a", Type: mkit.TypeBytes}, "BYTEA"},
-		{"uuid", &mkit.Column{Name: "a", Type: mkit.TypeUUID}, "UUID"},
-		{"json", &mkit.Column{Name: "a", Type: mkit.TypeJSON}, "JSONB"},
-		{"enum", &mkit.Column{Name: "a", Type: mkit.TypeEnum, EnumValues: []string{"x"}}, "TEXT"},
-		{"custom", &mkit.Column{Name: "a", Type: mkit.TypeCustom, RawType: "INET"}, "INET"},
+		{"string text", &mkit.Column{Name: `weird"col`, Type: mkit.TypeString}, `"weird""col" TEXT`},
+		{"string varchar", &mkit.Column{Name: "a", Type: mkit.TypeString, MaxLen: 120}, `"a" VARCHAR(120)`},
+		{"int", &mkit.Column{Name: "a", Type: mkit.TypeInt}, `"a" INTEGER`},
+		{"int64", &mkit.Column{Name: "a", Type: mkit.TypeInt64}, `"a" BIGINT`},
+		{"float64", &mkit.Column{Name: "a", Type: mkit.TypeFloat64}, `"a" DOUBLE PRECISION`},
+		{"decimal", &mkit.Column{Name: "a", Type: mkit.TypeDecimal, Precision: 10, Scale: 2}, `"a" NUMERIC(10, 2)`},
+		{"bool", &mkit.Column{Name: "a", Type: mkit.TypeBool}, `"a" BOOLEAN`},
+		{"datetime", &mkit.Column{Name: "a", Type: mkit.TypeDateTime}, `"a" TIMESTAMPTZ`},
+		{"date", &mkit.Column{Name: "a", Type: mkit.TypeDate}, `"a" DATE`},
+		{"bytes", &mkit.Column{Name: "a", Type: mkit.TypeBytes}, `"a" BYTEA`},
+		{"uuid", &mkit.Column{Name: "a", Type: mkit.TypeUUID}, `"a" UUID`},
+		{"json", &mkit.Column{Name: "a", Type: mkit.TypeJSON}, `"a" JSONB`},
+		{"enum", &mkit.Column{Name: "a", Type: mkit.TypeEnum, EnumValues: []string{"x"}}, `"a" TEXT CONSTRAINT "chk_t_a_enum" CHECK ("a" IN ('x'))`},
+		{"custom", &mkit.Column{Name: "a", Type: mkit.TypeCustom, RawType: "INET"}, `"a" INET`},
 	}
 	for _, tc := range typeTests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := pg.ColumnTypeSQL(tc.col)
-			if err != nil {
-				t.Fatalf("ColumnTypeSQL failed: %v", err)
+			cl := &mkit.Changelog{
+				Version: mkit.ChangelogVersion,
+				Operations: []mkit.Operation{{
+					Type:  mkit.OpCreateTable,
+					Table: "t",
+					TableDef: &mkit.Table{
+						Name:    "t",
+						Columns: []*mkit.Column{tc.col},
+					},
+				}},
 			}
-			if got != tc.want {
-				t.Errorf("got %q, want %q", got, tc.want)
+			stmts, err := pg.RenderUp(cl, &mkit.Schema{Version: mkit.SchemaVersion})
+			if err != nil {
+				t.Fatalf("RenderUp failed: %v", err)
+			}
+			if len(stmts) != 1 || !strings.Contains(stmts[0], tc.want) {
+				t.Errorf("RenderUp = %v, want substring %q", stmts, tc.want)
 			}
 		})
 	}
 
 	errCols := []*mkit.Column{
-		nil,
 		{Name: "a", Type: mkit.TypeString, MaxLen: -1},
 		{Name: "a", Type: mkit.TypeDecimal, Precision: 0, Scale: 0},
 		{Name: "a", Type: mkit.TypeCustom, RawType: " "},
 		{Name: "a", Type: "unknown"},
 	}
 	for _, col := range errCols {
-		if _, err := pg.ColumnTypeSQL(col); !errors.Is(err, mkit.ErrInvalidOperation) {
-			t.Errorf("ColumnTypeSQL(%+v) err = %v, want ErrInvalidOperation", col, err)
+		cl := &mkit.Changelog{
+			Version: mkit.ChangelogVersion,
+			Operations: []mkit.Operation{{
+				Type:  mkit.OpCreateTable,
+				Table: "t",
+				TableDef: &mkit.Table{
+					Name:    "t",
+					Columns: []*mkit.Column{col},
+				},
+			}},
+		}
+		if _, err := pg.RenderUp(cl, &mkit.Schema{Version: mkit.SchemaVersion}); !errors.Is(err, mkit.ErrInvalidOperation) {
+			t.Errorf("RenderUp(%+v) err = %v, want ErrInvalidOperation", col, err)
 		}
 	}
 }

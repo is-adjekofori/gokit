@@ -14,8 +14,6 @@ import (
 	"strings"
 
 	"github.com/is-adjekofori/gokit/mkit"
-	_ "github.com/is-adjekofori/gokit/mkit/postgres"
-	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 func main() {
@@ -101,17 +99,14 @@ func runInit(args []string, workDir string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 
 	var (
-		cfgPath      = fs.String("config", defaultConfigFilename, "Path to mkit config file")
-		dir          = fs.String("dir", mkit.DefaultMigrationsDir, "Directory to store YAML migration changelogs")
-		dialect      = fs.String("dialect", "", "Optional explicit SQL dialect (otherwise inferred from DSN)")
-		dialectImp   = fs.String("dialect-import", "", "Optional Go import path for a custom dialect package")
-		driver       = fs.String("driver", "", "Optional database/sql driver name (e.g. pgx, sqlite3)")
-		driverImp    = fs.String("driver-import", "", "Optional Go import path for the database/sql driver")
-		dsnEnv       = fs.String("dsn-env", "", "Optional environment variable name holding the database DSN (e.g. DATABASE_URL)")
-		tableName    = fs.String("table", "", "Optional version-tracking table name (default mkit_migrations)")
-		num          = fs.String("numbering", string(mkit.NumberingSequential), "Changelog numbering style (sequential or timestamp)")
-		force        = fs.Bool("force", false, "Overwrite existing config file")
-		pkgs         stringSliceFlag
+		cfgPath     = fs.String("config", defaultConfigFilename, "Path to mkit config file")
+		dir         = fs.String("dir", mkit.DefaultMigrationsDir, "Directory to store YAML migration changelogs")
+		dialect     = fs.String("dialect", "", "Optional explicit SQL dialect (otherwise inferred from DSN)")
+		providerImp = fs.String("provider-import", "", "Optional Go import path for a custom mkit.Provider package")
+		dsnEnv      = fs.String("dsn-env", "", "Optional environment variable name holding the database DSN (e.g. DATABASE_URL)")
+		num         = fs.String("numbering", string(mkit.NumberingSequential), "Changelog numbering style (sequential or timestamp)")
+		force       = fs.Bool("force", false, "Overwrite existing config file")
+		pkgs        stringSliceFlag
 	)
 	fs.Var(&pkgs, "pkg", "Package pattern to scan for Migrator models (repeatable)")
 
@@ -119,7 +114,7 @@ func runInit(args []string, workDir string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	if trimmed := strings.TrimSpace(*dialect); trimmed != "" && strings.TrimSpace(*dialectImp) == "" {
+	if trimmed := strings.TrimSpace(*dialect); trimmed != "" && strings.TrimSpace(*providerImp) == "" {
 		if _, err := mkit.DialectByName(trimmed); err != nil {
 			return err
 		}
@@ -129,15 +124,12 @@ func runInit(args []string, workDir string, stdout, stderr io.Writer) error {
 	}
 
 	cfg := &Config{
-		Dialect:       strings.TrimSpace(*dialect),
-		DialectImport: strings.TrimSpace(*dialectImp),
-		MigrationsDir: *dir,
-		Numbering:     *num,
-		Packages:      pkgs,
-		Driver:        strings.TrimSpace(*driver),
-		DriverImport:  strings.TrimSpace(*driverImp),
-		DSNEnv:        strings.TrimSpace(*dsnEnv),
-		TableName:     strings.TrimSpace(*tableName),
+		Dialect:        strings.TrimSpace(*dialect),
+		ProviderImport: strings.TrimSpace(*providerImp),
+		MigrationsDir:  *dir,
+		Numbering:      *num,
+		Packages:       pkgs,
+		DSNEnv:         strings.TrimSpace(*dsnEnv),
 	}
 
 	written, err := writeConfigFile(workDir, *cfgPath, cfg, *force)
@@ -222,12 +214,10 @@ func runPreview(args []string, workDir string, stdout, stderr io.Writer) error {
 		cfgPath     = fs.String("config", "", "Path to mkit config file (default mkit.config.yml)")
 		dirFlag     = fs.String("dir", "", "Directory containing YAML changelogs (overrides mkit.config.yml)")
 		dialectFlag = fs.String("dialect", "", "Explicit SQL dialect to render with (overrides mkit.config.yml)")
-		// dsnFlag     = fs.String("dsn", "", "Optional DSN used to infer the SQL dialect when --dialect is omitted")
-		// dsnEnvFlag  = fs.String("dsn-env", "", "Optional env var holding DSN used to infer the SQL dialect")
 		down        = fs.Bool("down", false, "Also include inferred downward (rollback) SQL alongside upward SQL")
 	)
 	reordered := reorderFlagsBeforePositional(args, map[string]bool{
-		"config": true, "dir": true, "dialect": true, "dsn": true, "dsn-env": true,
+		"config": true, "dir": true, "dialect": true,
 	})
 	if err := fs.Parse(reordered); err != nil {
 		return err
@@ -248,20 +238,8 @@ func runPreview(args []string, workDir string, stdout, stderr io.Writer) error {
 	if *dialectFlag != "" {
 		cfg.Dialect = *dialectFlag
 	}
-	// if *dsnEnvFlag != "" {
-	// 	cfg.DSNEnv = *dsnEnvFlag
-	// }
 
-	// dsn := strings.TrimSpace(*dsnFlag)
-	// if dsn == "" && cfg.DSNEnv != "" {
-	// 	dsn = strings.TrimSpace(os.Getenv(cfg.DSNEnv))
-	// }
-
-	// dialectName, err := resolveDialectName(cfg.Dialect, dsn)
-	// if err != nil {
-	// 	return err
-	// }
-	dialect, err := mkit.DialectByName(*dialectFlag)
+	dialect, err := mkit.DialectByName(cfg.Dialect)
 	if err != nil {
 		return err
 	}
@@ -344,9 +322,8 @@ func runCheck(args []string, workDir string, stdout, stderr io.Writer) error {
 	fs.Var(&pkgsFlag, "pkg", "Package pattern to scan (repeatable, overrides mkit.config.yml)")
 
 	valueFlags := map[string]bool{
-		"config": true, "dir": true, "dialect": true, "dialect-import": true,
-		"dsn": true, "dsn-env": true, "driver": true, "driver-import": true,
-		"table": true, "pkg": true,
+		"config": true, "dir": true, "dialect": true, "provider-import": true,
+		"dsn": true, "dsn-env": true, "pkg": true,
 	}
 	if err := fs.Parse(reorderFlagsBeforePositional(args, valueFlags)); err != nil {
 		return err
@@ -391,45 +368,35 @@ func runCheck(args []string, workDir string, stdout, stderr io.Writer) error {
 	}
 
 	return runCheckDBHarness(workDir, disc, checkDBHarnessOptions{
-		MigrationsDir: plan.Harness.MigrationsDir,
-		DialectName:   plan.Harness.DialectName,
-		DialectImport: plan.Harness.DialectImport,
-		DriverName:    plan.Harness.DriverName,
-		DriverImport:  plan.Harness.DriverImport,
-		TableName:     plan.Harness.TableName,
-		DSN:           plan.Harness.DSN,
-		Verbose:       *verbose,
+		MigrationsDir:  plan.Harness.MigrationsDir,
+		DialectName:    plan.Harness.DialectName,
+		ProviderImport: plan.Harness.ProviderImport,
+		DSN:            plan.Harness.DSN,
+		Verbose:        *verbose,
 	}, stdout, stderr)
 }
 
 type dbFlags struct {
-	cfgPath       string
-	dir           string
-	dialect       string
-	dialectImport string
-	dsn           string
-	dsnEnv        string
-	driver        string
-	driverImport  string
-	tableName     string
+	cfgPath        string
+	dir            string
+	dialect        string
+	providerImport string
+	dsn            string
+	dsnEnv         string
 }
 
 func registerDBFlags(fs *flag.FlagSet, f *dbFlags) {
 	fs.StringVar(&f.cfgPath, "config", "", "Path to mkit config file (default mkit.config.yml)")
 	fs.StringVar(&f.dir, "dir", "", "Directory containing YAML changelogs (overrides mkit.config.yml)")
-	fs.StringVar(&f.dialect, "dialect", "", "Explicit SQL dialect (overrides DSN inference and mkit.config.yml)")
-	fs.StringVar(&f.dialectImport, "dialect-import", "", "Optional Go import path for a custom dialect package")
+	fs.StringVar(&f.dialect, "dialect", "", "Explicit dialect/provider name (overrides DSN inference and mkit.config.yml)")
+	fs.StringVar(&f.providerImport, "provider-import", "", "Optional Go import path for a custom mkit.Provider package (not needed for built-in postgres)")
 	fs.StringVar(&f.dsn, "dsn", "", "Database DSN (overrides dsn_env)")
 	fs.StringVar(&f.dsnEnv, "dsn-env", "", "Environment variable holding the database DSN (overrides mkit.config.yml)")
-	fs.StringVar(&f.driver, "driver", "", "Optional database/sql driver name (inferred automatically for built-in dialects and common drivers)")
-	fs.StringVar(&f.driverImport, "driver-import", "", "Optional Go import path for a custom database/sql driver (not needed for built-in dialects like postgres)")
-	fs.StringVar(&f.tableName, "table", "", "Version-tracking table name (default mkit_migrations)")
 }
 
 var dbValueFlags = map[string]bool{
-	"config": true, "dir": true, "dialect": true, "dialect-import": true,
-	"dsn": true, "dsn-env": true, "driver": true, "driver-import": true,
-	"table": true, "steps": true,
+	"config": true, "dir": true, "dialect": true, "provider-import": true,
+	"dsn": true, "dsn-env": true, "steps": true,
 }
 
 func runUp(args []string, workDir string, stdout, stderr io.Writer) error {

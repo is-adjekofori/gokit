@@ -5,26 +5,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/is-adjekofori/gokit/mkit"
 )
 
-// noDDLTestDialect wraps sqliteTestDialect but fails on RenderUp so tests can
-// prove CheckSync, CheckDBSync, Status, and Down never invoke DDL on either a
-// fresh database (no tracking table) or an already-migrated database.
-type noDDLTestDialect struct {
-	sqliteTestDialect
-}
-
-func (noDDLTestDialect) RenderUp(*mkit.Changelog, *mkit.Schema) ([]string, error) {
-	return nil, errors.New("DDL forbidden in read-only operation")
-}
-
 func TestRunner_CheckSync_AndRegisterModes(t *testing.T) {
 	ctx := context.Background()
-	db := openTestSQLite(t)
+	prov := newMemProvider()
 	dir := t.TempDir()
 
 	userModel := migratorFunc(func(t *mkit.TableBuilder) {
@@ -42,40 +32,35 @@ func TestRunner_CheckSync_AndRegisterModes(t *testing.T) {
 		t.Fatalf("Generate: %v", err)
 	}
 
-	// 1. Fresh DB (no tracking table): read-only CheckDBSync and CheckSync MUST NOT invoke DDL.
-	freshReadOnlyRunner, err := mkit.NewRunner(mkit.RunnerConfig{
-		DB:      db,
-		FS:      os.DirFS(dir),
-		Dialect: noDDLTestDialect{},
-		Models:  []mkit.Migrator{userModel, jobModel},
+	// 1. Fresh provider: read-only CheckDBSync and CheckSync detect pending migrations without writes.
+	freshRunner, err := mkit.NewRunner(mkit.RunnerConfig{
+		Provider: prov,
+		FS:       os.DirFS(dir),
+		Models:   []mkit.Migrator{userModel, jobModel},
 	})
 	if err != nil {
-		t.Fatalf("NewRunner(fresh noDDL): %v", err)
+		t.Fatalf("NewRunner(fresh): %v", err)
 	}
-	if err := freshReadOnlyRunner.CheckDBSync(ctx); !errors.Is(err, mkit.ErrNotSynced) || !errors.Is(err, mkit.ErrPendingMigrations) {
-		t.Fatalf("fresh read-only CheckDBSync = %v, want ErrNotSynced + ErrPendingMigrations", err)
+	if err := freshRunner.CheckDBSync(ctx); !errors.Is(err, mkit.ErrNotSynced) || !errors.Is(err, mkit.ErrPendingMigrations) {
+		t.Fatalf("fresh CheckDBSync = %v, want ErrNotSynced + ErrPendingMigrations", err)
 	}
-	if err := freshReadOnlyRunner.CheckSync(ctx); !errors.Is(err, mkit.ErrNotSynced) || !errors.Is(err, mkit.ErrPendingMigrations) {
-		t.Fatalf("fresh read-only CheckSync = %v, want ErrNotSynced + ErrPendingMigrations", err)
+	if err := freshRunner.CheckSync(ctx); !errors.Is(err, mkit.ErrNotSynced) || !errors.Is(err, mkit.ErrPendingMigrations) {
+		t.Fatalf("fresh CheckSync = %v, want ErrNotSynced + ErrPendingMigrations", err)
+	}
+	if prov.applyUpHits != 0 || prov.applyDnHits != 0 {
+		t.Fatalf("CheckSync/CheckDBSync must be strictly read-only, got up=%d down=%d", prov.applyUpHits, prov.applyDnHits)
 	}
 
-	// Zero models registered: CheckSync fails loudly with ErrInvalidSchema.
+	// 2. Zero models registered: CheckSync fails loudly with ErrInvalidSchema.
 	runnerNoModels, err := mkit.NewRunner(mkit.RunnerConfig{
-		DB:      db,
-		FS:      os.DirFS(dir),
-		Dialect: sqliteTestDialect{},
+		Provider: prov,
+		FS:       os.DirFS(dir),
 	})
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
 	}
 	if err := runnerNoModels.CheckSync(ctx); !errors.Is(err, mkit.ErrInvalidSchema) {
 		t.Fatalf("expected ErrInvalidSchema when 0 models registered, got %v", err)
-	}
-
-	// CheckDBSync works with 0 models and detects the pending migration.
-	err = runnerNoModels.CheckDBSync(ctx)
-	if !errors.Is(err, mkit.ErrNotSynced) || !errors.Is(err, mkit.ErrPendingMigrations) {
-		t.Fatalf("expected ErrNotSynced + ErrPendingMigrations from CheckDBSync, got %v", err)
 	}
 
 	// Apply migration, then CheckDBSync passes.
@@ -86,43 +71,29 @@ func TestRunner_CheckSync_AndRegisterModes(t *testing.T) {
 		t.Fatalf("expected nil CheckDBSync after Up, got %v", err)
 	}
 
-	// 2. Registering via RunnerConfig.Models + chained Register(...) both combine cleanly.
+	// 3. Registering via RunnerConfig.Models + chained Register(...) both combine cleanly.
 	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		DB:      db,
-		FS:      os.DirFS(dir),
-		Dialect: sqliteTestDialect{},
-		Models:  []mkit.Migrator{userModel},
+		Provider: prov,
+		FS:       os.DirFS(dir),
+		Models:   []mkit.Migrator{userModel},
 	})
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
 	}
 	runner.Register(jobModel)
 
+	hitsBefore := prov.applyUpHits
 	if err := runner.CheckSync(ctx); err != nil {
-		t.Fatalf("expected CheckSync to pass when DB, changelogs, and models match, got %v", err)
+		t.Fatalf("expected CheckSync to pass when provider, changelogs, and models match, got %v", err)
 	}
-
-	// 3. Read-only safety on an already-migrated DB: CheckSync and CheckDBSync MUST NOT invoke DDL.
-	readOnlyRunner, err := mkit.NewRunner(mkit.RunnerConfig{
-		DB:      db,
-		FS:      os.DirFS(dir),
-		Dialect: noDDLTestDialect{},
-		Models:  []mkit.Migrator{userModel, jobModel},
-	})
-	if err != nil {
-		t.Fatalf("NewRunner(noDDL): %v", err)
-	}
-	if err := readOnlyRunner.CheckDBSync(ctx); err != nil {
-		t.Fatalf("read-only CheckDBSync should not invoke DDL: %v", err)
-	}
-	if err := readOnlyRunner.CheckSync(ctx); err != nil {
-		t.Fatalf("read-only CheckSync should not invoke DDL: %v", err)
+	if prov.applyUpHits != hitsBefore || prov.applyDnHits != 0 {
+		t.Fatal("CheckSync must not invoke provider writes")
 	}
 }
 
 func TestRunner_CheckSync_CombinedPendingAndModelDrift(t *testing.T) {
 	ctx := context.Background()
-	db := openTestSQLite(t)
+	prov := newMemProvider()
 	dir := t.TempDir()
 
 	v1 := migratorFunc(func(t *mkit.TableBuilder) {
@@ -154,10 +125,9 @@ func TestRunner_CheckSync_CombinedPendingAndModelDrift(t *testing.T) {
 
 	// Apply ONLY 0001 so 0002 is pending, while registering v3Drifted so models ALSO drifted.
 	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		DB:      db,
-		FS:      os.DirFS(dir),
-		Dialect: sqliteTestDialect{},
-		Models:  []mkit.Migrator{v3Drifted},
+		Provider: prov,
+		FS:       os.DirFS(dir),
+		Models:   []mkit.Migrator{v3Drifted},
 	})
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
@@ -209,7 +179,7 @@ func TestRunner_CheckSync_CombinedPendingAndModelDrift(t *testing.T) {
 
 func TestRunner_CheckSync_ChecksumMissingAndOutOfOrder(t *testing.T) {
 	ctx := context.Background()
-	db := openTestSQLite(t)
+	prov := newMemProvider()
 	dir := t.TempDir()
 
 	v1 := migratorFunc(func(t *mkit.TableBuilder) {
@@ -234,10 +204,9 @@ func TestRunner_CheckSync_ChecksumMissingAndOutOfOrder(t *testing.T) {
 	}
 
 	runner, err := mkit.NewRunner(mkit.RunnerConfig{
-		DB:      db,
-		FS:      os.DirFS(dir),
-		Dialect: sqliteTestDialect{},
-		Models:  []mkit.Migrator{v2},
+		Provider: prov,
+		FS:       os.DirFS(dir),
+		Models:   []mkit.Migrator{v2},
 	})
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
@@ -273,13 +242,13 @@ func TestRunner_CheckSync_ChecksumMissingAndOutOfOrder(t *testing.T) {
 		t.Fatalf("expected ErrNotSynced + ErrMissingChangelog, got %v", err)
 	}
 
-	// 3. Restore 0001 and simulate out-of-order history (0002 applied while 0001 missing from tracking table).
+	// 3. Restore 0001 and simulate out-of-order history (0002 applied while 0001 missing from provider).
 	if err := os.WriteFile(mig1Path, origBytes, 0o644); err != nil {
 		t.Fatalf("restore 0001: %v", err)
 	}
-	if _, err := db.Exec(`DELETE FROM "mkit_migrations" WHERE "version" = '0001';`); err != nil {
-		t.Fatalf("delete 0001 tracking row: %v", err)
-	}
+	prov.records = slices.DeleteFunc(prov.records, func(r mkit.AppliedRecord) bool {
+		return r.Version == cf1.Version
+	})
 	err = runner.CheckSync(ctx)
 	if !errors.Is(err, mkit.ErrNotSynced) || !errors.Is(err, mkit.ErrPendingMigrations) || !errors.Is(err, mkit.ErrMigrationFailed) {
 		t.Fatalf("expected ErrNotSynced + ErrPendingMigrations + ErrMigrationFailed (out-of-order), got %v", err)
