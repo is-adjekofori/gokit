@@ -5,6 +5,10 @@
 [![Go Version](https://img.shields.io/github/go-mod/go-version/is-adjekofori/gokit)](go.mod)
 [![License](https://img.shields.io/github/license/is-adjekofori/gokit)](LICENSE)
 
+<p align="center">
+  <img src="./logo.png" alt="gokit" width="260" />
+</p>
+
 **gokit** is a Swiss Army knife for developing backend api services in Go. It bundles the everyday building blocks—structured errors, HTTP JSON helpers, logging, caching, validation, typed fields, SQL repository helpers, email, and environment configuration—into small, composable packages so you can bootstrap a backend or API project with far less boilerplate.
 
 > **Status (`v0.x` — Pre-release):** `gokit` is currently in early development and open for feedback. Public APIs may change before `v1.0.0`.
