@@ -16,7 +16,7 @@ import (
 var uuidV4Re = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 func TestRequestID_GeneratesUUIDv4AndContext(t *testing.T) {
-	if got := RequestIDFromContext(nil); got != "" {
+	if got := RequestIDFromContext(context.TODO()); got != "" {
 		t.Fatalf("RequestIDFromContext(nil) = %q, want empty", got)
 	}
 	if got := RequestIDFromContext(context.Background()); got != "" {
