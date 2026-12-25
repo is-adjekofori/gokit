@@ -19,19 +19,19 @@ Import only the kits you need—each kit lives in its own package under `github.
 
 ## Kits Overview
 
-| Kit              | Purpose                  | Highlights                                                                                                                         |
-| ---------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| [`ckit`](./ckit) | Cache management         | `Cacher` interface with Redis (`NewRedisCache`) and in-memory mock (`NewMockCache`) implementations                                |
-| [`dkit`](./dkit) | Database connection setup | Driver-agnostic `database/sql` pool setup (`Open`) with startup ping, init queries, and SQLite PRAGMA constants                    |
-| [`ekit`](./ekit) | Domain error handling    | Separates internal log context (`msg` + wrapped cause) from safe, user-facing `Details()` for API responses                        |
-| [`fkit`](./fkit) | Three-state typed fields | `unset` / `null` / `set` semantics for `string`, `int64`, `float64`, `bool`, `enum`, `password`, `datetime`, and entity references |
-| [`hkit`](./hkit) | HTTP JSON helpers        | Strict JSON request decoding (`ReadJSON`), JSON responses (`WriteJSON`), and automatic `ekit.DomainError` → HTTP status mapping    |
-| [`lkit`](./lkit)       | Structured logging        | Thin `log/slog` wrapper with a swappable `Logger` interface and context-aware fields (`WithFields`)                                     |
-| [`mailkit`](./mailkit) | Email delivery            | `Mailer` interface with SMTP (`NewSMTPMailer`) and development log (`NewLogMailer`) mailers plus Go HTML/text templates                 |
+| Kit                    | Purpose                   | Highlights                                                                                                                                                       |
+| ---------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`ckit`](./ckit)       | Cache management          | `Cacher` interface with Redis (`NewRedisCache`) and in-memory mock (`NewMockCache`) implementations                                                              |
+| [`dkit`](./dkit)       | Database connection setup | Driver-agnostic `database/sql` pool setup (`Open`) with startup ping, init queries, and SQLite PRAGMA constants                                                  |
+| [`ekit`](./ekit)       | Domain error handling     | Separates internal log context (`msg` + wrapped cause) from safe, user-facing `Details()` for API responses                                                      |
+| [`fkit`](./fkit)       | Three-state typed fields  | `unset` / `null` / `set` semantics for `string`, `int64`, `float64`, `bool`, `enum`, `password`, `datetime`, and entity references                               |
+| [`hkit`](./hkit)       | HTTP JSON helpers         | Strict JSON request decoding (`ReadJSON`), JSON responses (`WriteJSON`), and automatic `ekit.DomainError` → HTTP status mapping                                  |
+| [`lkit`](./lkit)       | Structured logging        | Thin `log/slog` wrapper with a swappable `Logger` interface and context-aware fields (`WithFields`)                                                              |
+| [`mailkit`](./mailkit) | Email delivery            | `Mailer` interface with SMTP (`NewSMTPMailer`) and development log (`NewLogMailer`) mailers plus Go HTML/text templates                                          |
 | [`mkit`](./mkit)       | Declarative migrations    | Fluent `Migrator` schema API, editable YAML changelogs, vendor dialect subpackages ([`mkit/postgres`](./mkit/postgres)), on-the-fly `Runner`, and `cmd/mkit` CLI |
-| [`rkit`](./rkit)       | SQL repository utilities  | Generic `sqlx` CRUD helpers, composable SQL `Filter` builder, joins, and optional cache integration via `ckit`                          |
-| [`skit`](./skit) | Environment settings     | Typed environment variable getters (`GetStr`, `GetInt`, `GetBool`, `GetDuration`, `GetList`) with fallback defaults                |
-| [`vkit`](./vkit) | Input validation         | Collects validation errors across `fkit` fields and produces a structured `ekit` bad-data error                                    |
+| [`rkit`](./rkit)       | SQL repository utilities  | Generic `sqlx` CRUD helpers, composable SQL `Filter` builder, joins, and optional cache integration via `ckit`                                                   |
+| [`skit`](./skit)       | Environment settings      | Typed environment variable getters (`GetStr`, `GetInt`, `GetBool`, `GetDuration`, `GetList`) with fallback defaults                                              |
+| [`vkit`](./vkit)       | Input validation          | Collects validation errors across `fkit` fields and produces a structured `ekit` bad-data error                                                                  |
 
 ## Quick Start
 
@@ -106,7 +106,7 @@ Full API reference documentation is generated from GoDoc comments and available 
 
 ## What's Next
 
-- Expanding `mkit` with additional SQL vendor dialects (such as SQLite and MySQL) on top of the pluggable `Dialect` interface.
+- Expanding `mkit` with additional SQL vendor implementations (such as SQLite and MySQL) on top of the pluggable `Dialect` and `Provider` interfaces.
 - Common HTTP middlewares in `hkit` and dedicated per-kit `README.md` guides.
 
 Feedback and ideas on new dialects, kits, or ergonomics are always welcome!
@@ -117,7 +117,7 @@ Feedback and ideas on new dialects, kits, or ergonomics are always welcome!
 
 - **Found a bug or rough edge?** [Open an issue](https://github.com/is-adjekofori/gokit/issues) with a short repro or description of what felt clunky.
 - **Have a feature suggestion?** Open an issue or [Discussion](https://github.com/is-adjekofori/gokit/discussions) to propose a new kit, helper, or improvement you'd find useful in your backend projects.
-- **Have ideas for the SQL migration kit or API design?** Share your use case and design thoughts in Issues or Discussions—especially while the migration kit is still in the drawing-board phase.
+- **Have ideas for `mkit` dialects, providers, or API ergonomics?** Share your use case and feedback in Issues or Discussions—see [`mkit/README.md`](./mkit/README.md) for the current setup and usage guide.
 - **Want to contribute code or docs?** Fork the repo, make your changes on a branch, ensure `go vet ./...` and `go test -race ./...` pass, and open a pull request.
 
 ## License

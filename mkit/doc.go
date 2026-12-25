@@ -16,7 +16,21 @@
 //	}
 //
 // Columns are nullable by default unless [ColumnBuilder.NotNull] or
-// [ColumnBuilder.PrimaryKey] is called. Pass one or more [Migrator] values to
-// [Collect] to validate and normalize them into a vendor-neutral [Schema]
-// representation.
+// [ColumnBuilder.PrimaryKey] is called.
+//
+// Core workflow:
+//   - [Collect] validates and normalizes [Migrator] models into a vendor-neutral [Schema].
+//   - [Diff] compares schemas (with an optional [RenameResolver] such as
+//     [NewPromptResolver]) and emits an upward-only, editable YAML [Changelog].
+//   - [Apply], [Replay], and [StepChangelog] validate and reconstruct schema state
+//     from changelogs in memory.
+//   - [Dialect] renders upward and inferred downward statements offline (see
+//     [Preview] and [PreviewDir]); [Provider] embeds [Dialect] and owns live
+//     database execution and applied-migration persistence (for example,
+//     github.com/is-adjekofori/gokit/mkit/postgres).
+//   - [Runner] applies ([Runner.Up], [Runner.UpN]), rolls back ([Runner.Down]),
+//     inspects ([Runner.Status]), previews ([Runner.Preview]), and verifies
+//     database and model synchronization ([Runner.CheckSync], [Runner.CheckDBSync]).
+//   - [CheckDrift] and [CheckDriftDir] detect offline drift between Go models and
+//     stored YAML changelogs.
 package mkit
