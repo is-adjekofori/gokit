@@ -33,6 +33,7 @@ Import only the kits you need—each kit lives in its own package under `github.
 | [`lkit`](./lkit)       | Structured logging        | Thin `log/slog` wrapper with a swappable `Logger` interface and context-aware fields (`WithFields`)                                                              |
 | [`mailkit`](./mailkit) | Email delivery            | `Mailer` interface with SMTP (`NewSMTPMailer`) and development log (`NewLogMailer`) mailers plus Go HTML/text templates                                          |
 | [`mkit`](./mkit)       | Declarative migrations    | Fluent `Migrator` schema API, editable YAML changelogs, vendor dialect subpackages ([`mkit/postgres`](./mkit/postgres)), on-the-fly `Runner`, and `cmd/mkit` CLI |
+| [`mwkit`](./mwkit)     | HTTP middlewares          | Zero-dependency `net/http` middlewares (`RequestID`, `Logger`, `Recover`, `CORS`) + `Chain`/`Compose` integrated with `lkit` and `hkit`                         |
 | [`rkit`](./rkit)       | SQL repository utilities  | Generic `sqlx` CRUD helpers, composable SQL `Filter` builder, joins, and optional cache integration via `ckit`                                                   |
 | [`skit`](./skit)       | Environment settings      | Typed environment variable getters (`GetStr`, `GetInt`, `GetBool`, `GetDuration`, `GetList`) with fallback defaults                                              |
 | [`vkit`](./vkit)       | Input validation          | Collects validation errors across `fkit` fields and produces a structured `ekit` bad-data error                                                                  |
@@ -111,7 +112,7 @@ Full API reference documentation is generated from GoDoc comments and available 
 ## What's Next
 
 - Expanding `mkit` with additional SQL vendor implementations (such as SQLite and MySQL) on top of the pluggable `Dialect` and `Provider` interfaces.
-- Common HTTP middlewares in `hkit` and dedicated per-kit `README.md` guides.
+- Expanding `mwkit` with additional HTTP middlewares (such as rate limiting, auth helpers, and hardening) and dedicated per-kit `README.md` guides.
 
 Feedback and ideas on new dialects, kits, or ergonomics are always welcome!
 
