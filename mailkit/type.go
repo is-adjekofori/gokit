@@ -103,4 +103,3 @@ func (m *Message) Validate() error {
 	}
 	return nil
 }
-

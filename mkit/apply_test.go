@@ -24,9 +24,9 @@ func TestApply_DoesNotMutateBase(t *testing.T) {
 				},
 			},
 			{
-				Type:  mkit.OpRenameTable,
-				From:  "users",
-				To:    "members",
+				Type: mkit.OpRenameTable,
+				From: "users",
+				To:   "members",
 			},
 		},
 	}

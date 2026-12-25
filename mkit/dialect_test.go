@@ -13,7 +13,7 @@ type stubDialect struct {
 	name string
 }
 
-func (d stubDialect) Name() string                                              { return d.name }
+func (d stubDialect) Name() string                                               { return d.name }
 func (d stubDialect) RenderUp(*mkit.Changelog, *mkit.Schema) ([]string, error)   { return nil, nil }
 func (d stubDialect) RenderDown(*mkit.Changelog, *mkit.Schema) ([]string, error) { return nil, nil }
 

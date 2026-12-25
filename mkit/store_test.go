@@ -53,13 +53,13 @@ func TestStore_MarshalUnmarshalRoundTripAndStrictFields(t *testing.T) {
 func TestStore_LoadChangelogsOrderingAndErrors(t *testing.T) {
 	clYAML := "version: 1\noperations: []\n"
 	memFS := fstest.MapFS{
-		"0010_tenth.yml":  {Data: []byte(clYAML)},
+		"0010_tenth.yml":   {Data: []byte(clYAML)},
 		"0002_second.yaml": {Data: []byte(clYAML)},
-		"0001_first.yml":  {Data: []byte(clYAML)},
-		"README.md":       {Data: []byte("ignored")},
-		"mkit.config.yml": {Data: []byte("ignored")},
-		"notes.yml":       {Data: []byte("ignored — no numeric prefix")},
-		"subdir/0003.yml": {Data: []byte(clYAML)},
+		"0001_first.yml":   {Data: []byte(clYAML)},
+		"README.md":        {Data: []byte("ignored")},
+		"mkit.config.yml":  {Data: []byte("ignored")},
+		"notes.yml":        {Data: []byte("ignored — no numeric prefix")},
+		"subdir/0003.yml":  {Data: []byte(clYAML)},
 	}
 
 	files, err := mkit.LoadChangelogs(memFS)

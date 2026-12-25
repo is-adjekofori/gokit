@@ -11,4 +11,3 @@ var (
 func (opt *QueryOption) AllJoins() []Join {
 	return opt.allJoins()
 }
-

@@ -20,7 +20,7 @@ type SyncError struct {
 	Pending          []MigrationStatus
 	ChecksumMismatch []MigrationStatus
 	MissingFiles     []MigrationStatus
-	OutOfOrder       []MigrationStatus	
+	OutOfOrder       []MigrationStatus
 	Drift            *DriftReport
 }
 

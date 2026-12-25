@@ -710,8 +710,10 @@ func TestCLI_BundledPostgresDirectResolution(t *testing.T) {
 // (no-harness) in-process up/down/status and check --db paths against SQLite.
 type directSQLiteTestDialect struct{}
 
-func (directSQLiteTestDialect) Name() string               { return "sqlite_direct_test" }
-func (directSQLiteTestDialect) quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+func (directSQLiteTestDialect) Name() string { return "sqlite_direct_test" }
+func (directSQLiteTestDialect) quoteIdent(s string) string {
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}
 
 func (directSQLiteTestDialect) columnTypeSQL(col *mkit.Column) (string, error) {
 	switch col.Type {

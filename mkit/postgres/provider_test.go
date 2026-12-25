@@ -28,9 +28,9 @@ type fakePGState struct {
 	failSelectErr    error
 
 	// In-flight tx staging (applied on Commit, discarded on Rollback).
-	inTx            bool
-	txTableExists   bool
-	txRecords       []mkit.AppliedRecord
+	inTx          bool
+	txTableExists bool
+	txRecords     []mkit.AppliedRecord
 }
 
 type fakePGConnector struct {
@@ -49,7 +49,9 @@ type fakePGConn struct {
 
 func (c *fakePGConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unused") }
 func (c *fakePGConn) Close() error                        { return nil }
-func (c *fakePGConn) Begin() (driver.Tx, error)           { return c.BeginTx(context.Background(), driver.TxOptions{}) }
+func (c *fakePGConn) Begin() (driver.Tx, error) {
+	return c.BeginTx(context.Background(), driver.TxOptions{})
+}
 
 func (c *fakePGConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
 	s := c.state

@@ -11,11 +11,11 @@ import (
 func TestPromptResolver_ChoicesValidationAndEOF(t *testing.T) {
 	t.Run("table rename, column drop via Enter, invalid retry then rename", func(t *testing.T) {
 		input := strings.Join([]string{
-			"1",    // table users -> accounts
-			"",     // column legacy -> default [0] Dropped
-			"99",   // invalid choice (re-prompt)
-			"abc",  // invalid choice (re-prompt)
-			"2",    // column bio -> about
+			"1",   // table users -> accounts
+			"",    // column legacy -> default [0] Dropped
+			"99",  // invalid choice (re-prompt)
+			"abc", // invalid choice (re-prompt)
+			"2",   // column bio -> about
 		}, "\n") + "\n"
 
 		var out bytes.Buffer
